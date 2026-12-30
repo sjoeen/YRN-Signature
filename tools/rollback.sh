@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
+/usr/bin/python3 -B ./Levels/manage.py restore
+/usr/bin/python3 -B ./Levels/alerts.py restore
 /usr/bin/python3 -B ./quiet_levels.py restore
 /usr/bin/python3 -B ./swipe.py restore
 /usr/bin/python3 -B ./appearance.py restore

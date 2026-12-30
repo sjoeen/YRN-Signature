@@ -434,7 +434,9 @@ class ControlCenter(QWidget):
 
     def settings(self,topic):
         self.dismiss()
-        self.api.rpc('systemSettings',dict(topic=topic))
+        from preferences import LOCAL_PAGES
+        if topic=='Home' or topic in LOCAL_PAGES:self.host.settings(topic)
+        else:self.api.rpc('systemSettings',dict(topic=topic))
 
     def sleep(self):
         self.confirm('Suspend this laptop now?', 'Sleep now', lambda:self.run('suspend',leave=True))
@@ -526,10 +528,10 @@ class ControlCenter(QWidget):
         self.box.addLayout(self.tray)
         self.box.addWidget(one('Pinned apps','group'))
         pinned=QHBoxLayout();self.box.addLayout(pinned)
-        for app,name,icon in [('systemsettings','System Settings','settings'),('org.kubuntu.manage-software','Manage Software','Packages'),
+        for app,name,icon in [('workspace','Settings','settings'),('org.kubuntu.manage-software','Manage Software','Packages'),
                               ('org.kde.dolphin','Dolphin','Files'),('org.kde.konsole','Konsole','Terminal'),('','Default browser','Browser')]:
-            b=button('',lambda uid=app:self.run('launch',uid+'.desktop',leave=True) if uid else self.run('browser',leave=True),
-                     self.api.icon(icon),tip=name)
+            fn=lambda uid=app:self.run('launch',uid+'.desktop',leave=True) if uid else self.run('browser',leave=True)
+            b=button('',(lambda:self.settings('Home')) if app=='workspace' else fn,self.api.icon(icon),tip=name)
             b.setIconSize(QSize(21,21));pinned.addWidget(b,1)
 
     def radio(self,key):
@@ -645,11 +647,11 @@ class ControlCenter(QWidget):
 
     def build_devices(self):
         self.groups={}
-        for key,title,topic,more in [('wifi','Saved networks','Wi-Fi','Manage Wi-Fi'),('nearby','Nearby networks','Wi-Fi','Refresh'),('bt','Paired devices','Bluetooth','Pair device'),
-                                     ('outputs','Audio output','Sound','Mixer')]:
+        for key,title,topic,more in [('wifi','Saved networks','Wi-Fi','Manage Wi-Fi'),('nearby','Nearby networks','Wi-Fi','Refresh'),('bt','Paired devices','Bluetooth','Bluetooth'),
+                                     ('outputs','Audio output','Sound','Sound')]:
             row(self.box,one(title,'group'),None,button(more,self.refresh if key=='nearby' else lambda t=topic:self.settings(t),kind='sub'))
             g=QVBoxLayout();g.setSpacing(5);self.groups[key]=g;self.box.addLayout(g)
-        row(self.box,button('Touchpad',lambda:self.settings('Touchpad')),button('Display',lambda:self.settings('Display')),
+        row(self.box,button('Touchpad ↗',lambda:self.settings('Touchpad'),tip='Open touchpad in system settings'),button('Display',lambda:self.settings('Display')),
             button('Battery',lambda:self.settings('Power & battery')))
 
     def update_devices(self,d):

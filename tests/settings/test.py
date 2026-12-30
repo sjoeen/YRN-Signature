@@ -81,6 +81,8 @@ def opened(name):
 host.open.side_effect=opened
 def fake_rpc(method,args,callback=None):
     if method=='appStatus':callback({},'')
+    elif method=='systemStatus' and args=={'page':'settings/Storage'}:
+        callback({'space':(100*2**30,60*2**30,40*2**30)},'')
     elif method=='systemSettings':
         t=args['topic']; assert t in topics
         callback('Home storage · Preview' if t=='Storage' else 'Opening','Unavailable here' if t in ('Camera','Location','Online accounts') else '')
@@ -127,7 +129,7 @@ def test_combo(c):
         assert changes,(c.accessibleName(),c.currentText(),new)
     c.setCurrentIndex(i)
     api.changed.disconnect(changes.append)
-pages=pf.CATEGORIES+pf.WIDGETS+list(pf.INBOX)
+pages=pf.CATEGORIES+pf.WIDGETS+list(pf.INBOX)+sorted(pf.LOCAL_PAGES)
 records=[];linked=set()
 for name in pages:
     page(name)
@@ -138,16 +140,23 @@ for name in pages:
     records.append((name,len(toggles),len(choices),len(links)))
     for title,system in links:
         page(name);host.reset_mock();api.rpc.reset_mock()
+        if title=="App switches and startup":perf.page.setCurrentIndex(0)
         jump(title)
         if system:
-            linked.add(title)
-            assert api.rpc.call_args.args[:2]==('systemSettings',{'topic':title})
+            topic=name if name in pf.LOCAL_PAGES else title
+            linked.add(topic)
+            assert api.rpc.call_args.args[:2]==('systemSettings',{'topic':topic})
             if title in ('Camera','Location','Online accounts','Storage'):host.toast.assert_called_once()
+        elif title in pf.LOCAL_PAGES:
+            linked.add(title)
+            assert prefs.current==title and all(c.args[0]!='systemSettings' for c in api.rpc.call_args_list)
+        elif title in ('Search and launch apps','Nearby networks'):
+            host.center.open_page.assert_called_once_with('Apps' if title.startswith('Search') else 'Devices')
         elif title=='App switches and startup':
             host.open.assert_called_once_with('Performance')
             assert perf.page.currentText()=='Applications' and perf.pages.currentIndex()==1
             assert api.rpc.call_args.args[:2]==('appStatus',{})
-        elif title.startswith('Open '):host.open.assert_called_once_with(name)
+        elif title.startswith('Open '):host.open.assert_called_once_with(title[5:] if name=='Storage' else name)
         elif title in ('Desktop layouts','Keyboard shortcuts','Edit sidebar pins','Notification center','Balance tiles','Hide sidebar'):
             getattr(host,{'Desktop layouts':'layouts','Keyboard shortcuts':'shortcut_panel','Edit sidebar pins':'edit_pins','Notification center':'show_alerts','Balance tiles':'balance','Hide sidebar':'toggle_rail'}[title]).assert_called_once()
         elif title.startswith(('Desktop controls','Sound, brightness')):
@@ -166,9 +175,13 @@ for idx,category in enumerate(pf.CATEGORIES):
     assert prefs.current==category and prefs.small.currentIndex()==idx
 for topic in topics:
     prefs.searchChanged(topic);pump()
-    button=next(b for b in prefs.resultButtons if b.system and b.accessibleName()==topic)
+    button=next(b for b in prefs.resultButtons if b.accessibleName()==topic)
+    api.rpc.reset_mock()
     button.click()
-    assert api.rpc.call_args.args[:2]==('systemSettings',{'topic':topic})
+    if topic in pf.LOCAL_PAGES:
+        assert not button.system and prefs.current==topic
+        assert all(c.args[0]!='systemSettings' for c in api.rpc.call_args_list)
+    else:assert api.rpc.call_args.args[:2]==('systemSettings',{'topic':topic})
 for query,target in [('night','System'),('shortcuts','Browser'),('repo','GitHub'),('animation','Accessibility'),('Battery','Performance')]:
     prefs.searchChanged(query);pump()
     assert any(b.accessibleName()==target for b in prefs.resultButtons),(query,target)
@@ -188,7 +201,7 @@ assert prefs.current=='Browser' and not prefs.query
 prefs.back();pump();assert prefs.current==pf.CATEGORIES[-1]
 prefs.resize(900,650);pump()
 # An error delivered after leaving its page should not interrupt another page.
-page('Privacy & security');jump('Camera')
+page('Accounts');jump('Users');assert prefs.current=='Users';jump('Manage local users')
 cb=api.rpc.call_args.args[2]
 host.toast.reset_mock()
 page('Widgets');cb(None,'late');host.toast.assert_not_called()
@@ -269,10 +282,108 @@ with patch.object(backend,'DEV',False),patch.dict(os.environ,{'ION_LIVE':'1'}),p
     page('Home');assert not by_name(controls(pf.Switch),'Red light').isChecked()
     page('Widgets')
 print('Search, navigation, duplicate targeting, field validation, browser shortcuts, Night Light and callback lifetime passed.')
+# Exercise actual device widgets with simulated live responses and no bus.
+def test_devices():
+    import system_native as sn
+    from controls import ControlCenter
+    status={
+        'Sound':dict(volume=(55,False),mic=(75,False),outputs=[('id1','Laptop',True),('id2','Speakers',False)]),
+        'Microphone':dict(mic=(75,False)),
+        'Display':dict(light=('/display',1000,60)),
+        'Wi-Fi':dict(wifi=(True,'Home',[('uuid1','Home',True),('uuid2','A&B <Wi-Fi>',False)],True)),
+        'Bluetooth':dict(bt=('/adapter',True,[('/key1','Keyboard',True),('/key2','Headset',False)])),
+        'Power & battery':dict(battery=(66,'Discharging'),profile='balanced',modes=['power-saver','balanced']),
+        'Storage':dict(space=(100*2**30,60*2**30,40*2**30)),
+    }
+    assert set(status)==pf.DEVICE_PAGES
+    sent=[];deferred=[]
+    def service(method,args,callback):
+        if method=='systemStatus':
+            target=args['page']
+            if target=='night':callback(dict(available=False),'')
+            else:callback(status[target.removeprefix('settings/')],'')
+        elif method=='systemAction':
+            sent.append((args['action'],args['value']))
+            deferred.append(callback)
+        else:raise AssertionError(method)
+    def check(action,value,error=''):
+        assert sent.pop(0)==(action,value)
+        deferred.pop(0)(None,error);pump()
+        if error and prefs.current in pf.DEVICE_PAGES:assert controls(pf.DevicePage)[0].note.text()==error
+    def click(cls,name,action,value,error=''):
+        b=by_name(controls(cls),name)
+        assert b.isEnabled()
+        b.click()
+        check(action,value,error)
+    def select_page(topic):
+        page(topic);pump()
+        assert not sent
+    with patch.object(backend,'DEV',False),patch.dict(os.environ,{'ION_LIVE':'1'}),patch.object(api,'rpc',side_effect=service):
+        select_page('Display')
+        slider=by_name(controls(QSlider),'Brightness')
+        slider.setValue(44);slider.setValue(11);slider.setValue(20)
+        check('light',44);check('light',20)
+        assert by_name(controls(QSlider),'Brightness').value()==60
+        select_page('Sound')
+        slider=by_name(controls(QSlider),'Volume')
+        QTest.keyClick(slider,Qt.Key.Key_Left)
+        check('volume',54)
+        click(pf.Switch,'Mute output','mute',True,'Unable to mute output')
+        assert not by_name(controls(pf.Switch),'Mute output').isChecked()
+        click(QPushButton,'Select Speakers','output','id2')
+        select_page('Microphone')
+        click(pf.Switch,'Mute microphone','mic',True)
+        select_page('Power & battery')
+        chooser=by_name(controls(QComboBox),'Power mode')
+        assert chooser.count()==2 and chooser.currentData()=='balanced'
+        chooser.activated.emit(0)
+        check('profile','power-saver')
+        select_page('Wi-Fi')
+        click(pf.Switch,'Wi-Fi','wifi',False)
+        click(QPushButton,'Connect A&B <Wi-Fi>','connect','uuid2')
+        select_page('Bluetooth')
+        click(pf.Switch,'Bluetooth','bt',False)
+        click(QPushButton,'Disconnect Keyboard','pair','/key1')
+        click(QPushButton,'Connect Headset','pair','/key2')
+        select_page('Storage')
+        assert controls(QProgressBar)[0].value()==60
+        # Slider release after the page closes must not mutate the replacement view.
+        select_page('Sound')
+        by_name(controls(QSlider),'Volume').setValue(18)
+        page('Widgets')
+        check('volume',18,'late error')
+        assert prefs.current=='Widgets' and not controls(pf.DevicePage)
+        status['Wi-Fi']=dict(wifi=(False,'',[],False))
+        select_page('Wi-Fi')
+        assert not by_name(controls(pf.Switch),'Wi-Fi').isEnabled()
+        status['Bluetooth']=dict(bt=None)
+        select_page('Bluetooth')
+        assert not controls(pf.Switch)
+        assert not deferred
+        page('Widgets')
+    with patch.object(sn,'command',side_effect=['* balanced:\n  Driver: foo\n  power-saver:\n','balanced']),patch.object(sn,'charge',return_value=None):
+        assert sn.snapshot('settings/Power & battery')==dict(battery=None,modes=['power-saver','balanced'],profile='balanced')
+    with patch.object(sn,'command') as command:
+        for operation,device in [('mic','SOURCE'),('mute','SINK')]:
+            for value,token in [(False,'0'),(True,'1'),(None,'toggle')]:
+                sn.act(operation,value)
+                command.assert_called_with('wpctl','set-mute','@DEFAULT_AUDIO_'+device+'@',token)
+    center=Mock(host=host,api=api)
+    for topic in ('Home','Wi-Fi','Bluetooth','Display','Power & battery','Sound'):
+        host.reset_mock();api.rpc.reset_mock()
+        ControlCenter.settings(center,topic)
+        host.settings.assert_called_once_with(topic)
+        api.rpc.assert_not_called()
+    print('Settings device controls, readback, failure recovery and local routes passed.')
+test_devices()
 report=['# Settings checks','','Offscreen Qt in a temporary home. Native command launches and service responses were mocked. No changes were applied to the user session.','','| Page | Switches | Selectors | Links |','|---|---:|---:|---:|']
 for name,s,c,l in records:report.append(f'| {name} | {s} | {c} | {l} |')
-report.extend(['','Native routing was checked against the installed module list. A module lookup cannot confirm that a live session will show the window.','','| Destination | Route |','|---|---|'])
-for topic,detail in routes.items():report.append(f'| {topic} | {detail} |')
+report.extend(['','The button counts reflect the preview. Device controls were tested separately with simulated live services.',
+               'The last column tests the external handler independently. Some in-app pages never use that handler.',
+               'A module lookup cannot confirm that a live session will show the window.','','| Destination | Opens in | External handler |','|---|---|---|'])
+for topic,detail in routes.items():
+    target='Workspace' if topic in pf.LOCAL_PAGES else 'System'
+    report.append(f'| {topic} | {target} | {detail} |')
 report.extend(['','| Dependency | Visible on isolated PATH |','|---|---|'])
 for tool,present in tools.items():report.append(f'| {tool} | {"Yes" if present else "No"} |')
 (base/'coverage.md').write_text('\n'.join(report)+'\n')

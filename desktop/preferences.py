@@ -2,11 +2,17 @@
 from common import *
 from personal import BROWSERS, ENGINES, DEFAULT_SITES, Browser, icon as glyph
 from urllib.parse import urlsplit
+from html import escape
 import re
 
 
+from device_settings import EXTRA
 CATEGORIES = list(REG['settings'])
 WIDGETS = [k for k,v in APPS.items() if v.get('file')]
+DEVICE_PAGES = {'Display','Sound','Microphone','Storage','Power & battery','Wi-Fi','Bluetooth'}
+LOCAL_PAGES = set(EXTRA) | DEVICE_PAGES | {'Notifications','Multitasking','About','Background','Colors',
+                              'Installed apps','Startup apps','Date & time','Privacy','Location','Camera'}
+TOPICS = {name:group for group,topics in REG['settings'].items() for name in topics}
 STYLES = """
 QWidget#ionOptions{background:transparent;}
 QFrame#rail{background:#1c1828;border:1px solid #373047;border-radius:15px;}
@@ -28,6 +34,8 @@ QPushButton#jump:disabled{color:#867a9c;}
 QLineEdit{background:#1d1929;padding:6px 9px;font-size:13px;border-radius:9px;}
 QComboBox{background:#201b2d;font-size:13px;padding:7px 10px;}
 QComboBox QAbstractItemView{background:#262035;color:#f9f2ff;selection-background-color:#55416e;}
+QProgressBar{background:#352e48;border:1px solid #534466;border-radius:8px;text-align:center;color:#fcf6ff;}
+QProgressBar::chunk{background:#725398;border-radius:7px;}
 QLabel#banner{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #493763,stop:1 #30263e);
   border:1px solid #594774;border-radius:15px;font-size:15px;font-weight:500;color:#efe6ff;padding:15px;}
 QPushButton#small{font-size:13px;padding:0 5px;}
@@ -68,6 +76,7 @@ class Switch(QAbstractButton):
 
     def paintEvent(self,_):
         p=QPainter(self)
+        if not self.isEnabled():p.setOpacity(.52)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         no=Qt.PenStyle.NoPen
         p.setPen(no)
@@ -116,6 +125,170 @@ def stretchLine(text,placeholder):
     e.setMinimumWidth(0)
     e.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
     return e
+
+
+def option(box,name,detail='',control=None):
+    pane=QFrame();pane.setObjectName('option')
+    line=QHBoxLayout(pane);line.setContentsMargins(13,10,11,10)
+    body=QVBoxLayout();body.setSpacing(3)
+    body.addWidget(label(name,'prefName'))
+    if detail:body.addWidget(label(detail,'caption'))
+    line.addLayout(body,1)
+    if control:line.addWidget(control)
+    box.addWidget(pane)
+    return control
+
+
+class DevicePage(QWidget):
+    """Read back device state after every action. Never write during initial setup."""
+    def __init__(self,api,topic):
+        super().__init__()
+        self.api=api
+        self.topic=topic
+        self.pending=None
+        self.writing=False
+        self.revision=0
+        layout=QVBoxLayout(self);layout.setContentsMargins(0,0,0,0)
+        self.note=label('','caption')
+        self.retry=simple('Refresh',self.refresh)
+        self.retry.setAccessibleName('Refresh '+topic)
+        row(layout,self.note,self.retry).setStretch(0,1)
+        self.pane=QWidget()
+        self.box=QVBoxLayout(self.pane);self.box.setContentsMargins(0,0,0,0)
+        layout.addWidget(self.pane)
+        if topic!='Storage' and (backend.DEV or os.getenv('ION_LIVE')!='1'):
+            self.note.setText('Device controls are available on the live desktop.')
+            self.retry.hide()
+        else:self.refresh()
+
+    def refresh(self,warning=''):
+        self.revision+=1
+        rev=self.revision
+        self.retry.setEnabled(False)
+        self.note.setText(warning or 'Checking…')
+        def received(data,error):
+            if sip.isdeleted(self) or rev!=self.revision:return
+            self.retry.setEnabled(True)
+            self.pane.setEnabled(True)
+            focus=QApplication.focusWidget()
+            key=focus.accessibleName() if focus and self.pane.isAncestorOf(focus) else ''
+            clear(self.box)
+            self.note.setText(warning or error or 'Current settings')
+            if error or not data:return
+            self.render(data)
+            if key:
+                for w in self.pane.findChildren(QWidget):
+                    if w.accessibleName()==key and w.isEnabled() and not w.isHidden():
+                        w.setFocus();break
+        self.api.rpc('systemStatus',dict(page='settings/'+self.topic),received)
+
+    def apply(self,action,value):
+        if self.writing:
+            if action in ('light','volume'):self.pending=(action,value)
+            return
+        self.writing=True
+        self.revision+=1
+        self.retry.setEnabled(False)
+        self.note.setText('Applying…')
+        if action not in ('light','volume'):self.pane.setEnabled(False)
+        else:
+            for w in self.pane.findChildren(QAbstractButton)+self.pane.findChildren(QComboBox):
+                w.setEnabled(False)
+        def done(result,error):
+            if sip.isdeleted(self):return
+            self.writing=False
+            if self.pending:
+                request,self.pending=self.pending,None
+                self.apply(*request)
+                return
+            if not self.isVisible():return
+            if action in ('wifi','bt','connect','pair'):self.api.host.indicator.refresh()
+            self.refresh(error)
+        self.api.rpc('systemAction',dict(action=action,value=value),done)
+
+    def level(self,title,action,n):
+        slider=QSlider(Qt.Orientation.Horizontal)
+        slider.setRange(2 if action=='light' else 0,100)
+        slider.setMinimumWidth(112);slider.setMaximumWidth(150)
+        slider.setAccessibleName(title)
+        slider.setValue(n);slider.setTracking(False)
+        pct=label(f'{n}%','caption');pct.setFixedWidth(40)
+        slider.sliderMoved.connect(lambda v:pct.setText(f'{v}%'))
+        slider.valueChanged.connect(lambda v:(pct.setText(f'{v}%'),self.apply(action,v)))
+        panel=QWidget();line=QHBoxLayout(panel);line.setContentsMargins(0,0,0,0)
+        line.addWidget(slider);line.addWidget(pct)
+        option(self.box,title,'',panel)
+
+    def switch(self,title,action,enabled,detail='',available=True):
+        toggle=Switch(self.api,title,enabled,lambda v:self.apply(action,v))
+        toggle.setEnabled(available)
+        option(self.box,title,detail,toggle)
+
+    def render(self,d):
+        topic=self.topic
+        if topic in EXTRA:
+            for title,detail in d.get('facts',[]):option(self.box,title,detail)
+            for title,key,enabled in d.get('switches',[]):self.switch(title,key,enabled)
+        elif topic=='Storage':
+            total,used,free=d['space']
+            option(self.box,'Home filesystem',f'{free/2**30:.1f} GiB free of {total/2**30:.1f} GiB')
+            bar=QProgressBar();bar.setAccessibleName('Disk usage')
+            bar.setFixedHeight(22)
+            bar.setValue(round(100*used/max(1,total)));bar.setFormat('%p% used')
+            self.box.addWidget(bar)
+        elif topic=='Display':
+            if d.get('light'):self.level('Brightness','light',d['light'][2])
+            else:option(self.box,'Brightness','The built-in display is unavailable.')
+        elif topic=='Power & battery':
+            if d.get('battery'):
+                n,state=d['battery']
+                option(self.box,'Battery',f'{n}%  ·  {state}')
+            else:option(self.box,'Battery','No battery detected.')
+            modes=d.get('modes',[])
+            if d.get('profile') in modes:
+                combo=QComboBox();combo.setAccessibleName('Power mode')
+                for key in modes:combo.addItem(key.replace('-',' ').capitalize(),key)
+                combo.setCurrentIndex(modes.index(d['profile']))
+                combo.activated.connect(lambda i:self.apply('profile',combo.itemData(i)))
+                option(self.box,'Power mode','',combo)
+            else:option(self.box,'Power mode','Power profiles are unavailable.')
+        elif topic in ('Sound','Microphone'):
+            if topic=='Sound':
+                if d.get('volume'):
+                    n,muted=d['volume']
+                    self.level('Volume','volume',n)
+                    self.switch('Mute output','mute',muted)
+                else:option(self.box,'Volume','No default audio output.')
+                self.devices('output',d.get('outputs',[]),'No audio outputs.')
+            if d.get('mic'):self.switch('Mute microphone','mic',d['mic'][1])
+            else:option(self.box,'Microphone','No default microphone.')
+        elif topic=='Wi-Fi':
+            if not d.get('wifi'):
+                option(self.box,'Wi-Fi','Network service unavailable.');return
+            on,name,items,available=d['wifi']
+            self.switch('Wi-Fi','wifi',on,('Connected' if name else 'Not connected') if available else 'Hardware radio disabled.',available)
+            if on and available:self.devices('connect',items,'No saved networks.')
+        elif topic=='Bluetooth':
+            if not d.get('bt'):
+                option(self.box,'Bluetooth','Adapter unavailable.');return
+            _,on,items=d['bt']
+            self.switch('Bluetooth','bt',on)
+            if on:self.devices('pair',items,'No paired devices.')
+
+    def devices(self,action,items,empty):
+        title={'output':'Audio output','connect':'Saved networks','pair':'Paired devices'}[action]
+        self.box.addWidget(label(title.upper(),'group'))
+        if not items:self.box.addWidget(label(empty,'caption'))
+        for uid,name,active in items:
+            caption=' '.join(str(name).split()) or 'Unnamed device'
+            verb=('Disconnect' if action=='pair' else 'Selected' if action=='output' else 'Connected') if active else (
+                    'Select' if action=='output' else 'Connect')
+            b=simple(verb,lambda key=uid:self.apply(action,key))
+            b.setEnabled(not active or action=='pair')
+            b.setAccessibleName(verb+' '+caption)
+            b.setToolTip('<span>'+escape(caption)+'</span>')
+            short=b.fontMetrics().elidedText(caption,Qt.TextElideMode.ElideRight,max(110,self.width()-165))
+            option(self.box,short,'',b)
 
 
 class Preferences(QWidget):
@@ -194,8 +367,9 @@ class Preferences(QWidget):
             s.activated.connect(action)
         if initial in WIDGETS:self.history=['Home','Widgets']
         elif initial in INBOX:self.history=['Home','System']
+        elif initial in LOCAL_PAGES:self.history=['Home',TOPICS[initial]]
         elif initial in CATEGORIES and initial!='Home':self.history=['Home']
-        self.current=initial if initial in CATEGORIES+WIDGETS+list(INBOX) else 'Home'
+        self.current=initial if initial in CATEGORIES+WIDGETS+list(INBOX) or initial in LOCAL_PAGES else 'Home'
         self.display(False)
 
     def minimumSizeHint(self):
@@ -295,12 +469,12 @@ class Preferences(QWidget):
         self.resultButtons=[]
         self.siteRows=[]
         n=self.current
-        category='Widgets' if n in WIDGETS else 'System' if n in INBOX else n
+        category='Widgets' if n in WIDGETS else 'System' if n in INBOX else TOPICS.get(n,n)
         for name,b in self.buttons.items():b.setChecked(name==category and not self.query)
         self.small.setCurrentText(category)
         self.heading.setText('Search results' if self.query else n)
         self.backButton.setEnabled(bool(self.history or self.query))
-        self.path.setText('Widgets' if not self.query and n in WIDGETS else '')
+        self.path.setText(category if not self.query and category!=n else '')
         page=QWidget();page.setObjectName('sheet')
         self.box=QVBoxLayout(page);self.box.setContentsMargins(1,1,4,12);self.box.setSpacing(7)
         self.box.setAlignment(Qt.AlignmentFlag.AlignTop)
@@ -308,6 +482,7 @@ class Preferences(QWidget):
         if self.query:self.results()
         elif n in WIDGETS:self.widgetOptions(n)
         elif n in INBOX:self.alerts(n)
+        elif n in LOCAL_PAGES:self.topic(n)
         else:self.category(n)
         prior=self.area.takeWidget()
         if prior:prior.hide();prior.deleteLater()
@@ -334,20 +509,23 @@ class Preferences(QWidget):
     def dest(self,name,title=None):
         return self.jump(title or name,lambda:self.navigate(name),name if name!='Home' else 'workspace')
 
-    def device(self,t):
+    def external(self,t,title=None):
         def finished(message,error):
             if sip.isdeleted(button) or not button.isVisible():return
-            if error or t=='Storage':
+            if error or backend.DEV:
                 self.api.toast(error or message)
-        button=self.jump(t,lambda:self.api.rpc('systemSettings',{'topic':t},finished),system=True)
+        button=self.jump(title or t,lambda:self.api.rpc('systemSettings',{'topic':t},finished),system=True)
         if 'kde' in os.environ.get('XDG_CURRENT_DESKTOP','').lower():
             details={'Privacy':'Review recent file history','Microphone':'Select and adjust audio input devices',
-                     'Camera':'How to manage camera access','Location':'How to manage location access',
-                     'Storage':'Check disk usage','Sign-in options':'Configure the login screen'}
+                     'Sign-in options':'Configure the login screen'}
             if t in details:
                 button.setToolTip(details[t])
                 button.setAccessibleDescription(details[t])
         return button
+
+    def device(self,t):
+        if t in LOCAL_PAGES:return self.jump(t,lambda:self.navigate(t))
+        return self.external(t)
 
     def appControls(self):
         host=self.host
@@ -359,15 +537,7 @@ class Preferences(QWidget):
         if page is not None:page.setCurrentText('Applications')
 
     def card(self,name,detail='',control=None):
-        pane=QFrame();pane.setObjectName('option')
-        line=QHBoxLayout(pane);line.setContentsMargins(13,10,11,10)
-        body=QVBoxLayout();body.setSpacing(3)
-        body.addWidget(label(name,'prefName'))
-        if detail:body.addWidget(label(detail,'caption'))
-        line.addLayout(body,1)
-        if control:line.addWidget(control)
-        self.box.addWidget(pane)
-        return control
+        return option(self.box,name,detail,control)
 
     def toggle(self,title,key,default=False,detail=''):
         return self.card(title,detail,Switch(self.api,title,self.api.get(key,default),lambda v:self.api.set(key,v)))
@@ -395,7 +565,13 @@ class Preferences(QWidget):
                'Today':'desktop clock agenda week schedule tasks events',
                'Focus':'timer alarm concentration pomodoro duration',
                'Calendar':'date week events',
-               'Tasks':'focus spotlight completed'}
+               'Tasks':'focus spotlight completed',
+               'Display':'screen brightness monitor resolution red light',
+               'Sound':'volume speakers mute output headphones',
+               'Microphone':'mic input mute','Wi-Fi':'wifi wireless networks',
+               'Bluetooth':'paired devices','Power & battery':'power profile saver performance',
+               'Storage':'space disk usage','Date & time':'clock format week',
+               'Background':'wallpaper landscape horizon','Startup apps':'login sign-in'}
         needle=self.query.casefold().split()
         for name in CATEGORIES+WIDGETS:
             search=(name+' '+extra.get(name,'')+' '+APPS.get(name,{}).get('design','')).casefold()
@@ -403,7 +579,8 @@ class Preferences(QWidget):
                 matches.append((not all(s in name.casefold() for s in needle),name,False))
         for group,topics in REG['settings'].items():
             for topic in topics:
-                if all(s in topic.casefold() for s in needle):matches.append((False,topic,True))
+                if all(s in (topic+' '+extra.get(topic,'')).casefold() for s in needle):
+                    matches.append((not all(s in topic.casefold() for s in needle),topic,True))
         if matches:
             for _,name,system in sorted(matches):
                 if system:self.device(name)
@@ -435,6 +612,90 @@ class Preferences(QWidget):
         self.jump('Notification center',self.host.show_alerts,'alerts')
         if n:self.jump('Open '+n,lambda:self.api.launch(n),n)
 
+    def sidebarStyle(self):
+        def sidebar(choice):
+            self.api.set('floatingRail',choice=='Transparent')
+            self.api.set('clearRail',choice=='Rings')
+        current='Transparent' if self.api.get('floatingRail',True) else 'Rings' if self.api.get('clearRail',False) else 'Filled'
+        self.choice('Sidebar style',('Transparent','Rings','Filled'),current,sidebar,
+                    'Transparent keeps only activity, focus and hover indicators.')
+
+    def backdrop(self):
+        self.toggle('Plain purple background','plain',False,'Hide the Horizon landscape on the empty desktop.')
+
+    def clockFormat(self):
+        self.choice('Clock format',['24-hour','12-hour'],self.api.get('Today',{}).get('format','24-hour'),
+                    lambda v:self.pref('Today','format',v),'Applies to Today and the desktop clock.')
+
+    def topic(self,n):
+        host=self.host
+        if n in EXTRA:
+            if n!='Accessibility settings':self.box.addWidget(DevicePage(self.api,n))
+            if n in ('Typing','Keyboard'):
+                self.jump('Keyboard shortcuts',host.shortcut_panel,'Keyboard')
+            if n=='Default apps':self.dest('Browser')
+            if n=='Sign-in options':self.device('Screen lock')
+            if n=='Accessibility settings':
+                self.toggle('Animation effects','motion',True,'Reduce decorative movement across the workspace by turning this off.')
+                self.dest('Accessibility')
+            if n=='Touchpad':self.card('Switch windows','Swipe with three fingers horizontally, or use Alt + Tab.')
+            if n=='Language & region':self.clockFormat()
+            if EXTRA[n]:
+                self.section('Open in Software Center' if n=='Software updates' else 'Open in system settings')
+                self.external(n,EXTRA[n])
+        elif n in DEVICE_PAGES:
+            self.box.addWidget(DevicePage(self.api,n))
+            if n=='Display':self.red()
+            elif n=='Sound':self.device('Microphone')
+            elif n=='Wi-Fi':
+                self.jump('Nearby networks',lambda:(host.close_panel(),host.center.open_page('Devices')),'Network & internet')
+            elif n=='Storage':
+                for app in ('Files','Downloads'):self.jump('Open '+app,lambda a=app:self.api.launch(a),app)
+        elif n=='Notifications':self.alerts()
+        elif n=='Multitasking':
+            self.card('Free layout','Move and resize widgets independently.',Switch(self.api,'Free layout',host.free,host.set_free))
+            self.jump('Desktop layouts',host.layouts,'layouts')
+            self.jump('Keyboard shortcuts',host.shortcut_panel,'Keyboard')
+        elif n=='About':
+            self.card('Operating system',QSysInfo.prettyProductName())
+            self.card('Kernel',QSysInfo.kernelType()+' '+QSysInfo.kernelVersion())
+            self.card('Processor architecture',QSysInfo.currentCpuArchitecture())
+            self.card('Desktop session',QGuiApplication.platformName())
+        elif n=='Background':
+            self.backdrop()
+            self.toggle('Desktop clock','desktopClock',True,'Show the date and time when no widgets are open.')
+            self.section('Browser')
+            self.switchPref('Browser','Horizon landscape','scene')
+        elif n=='Colors':
+            self.card('Workspace','The purple palette is shared by the desktop and its widgets.')
+            self.sidebarStyle()
+            self.choice('Page colors in built-in tabs',('Dark','System'),self.api.get('Browser',{}).get('scheme','Dark'),
+                        lambda v:self.pref('Browser','scheme',v))
+        elif n=='Installed apps':
+            self.jump('Search and launch apps',lambda:(host.close_panel(),host.center.open_page('Apps')),'Apps')
+            self.jump('Edit sidebar pins',host.edit_pins,'pin')
+            self.jump('App switches and startup',self.appControls,'Performance')
+        elif n=='Startup apps':
+            self.toggle('Start with a clean desktop','cleanStartup',False,'Restore your saved board with Ctrl + Shift + Space.')
+            self.jump('App switches and startup',self.appControls,'Performance')
+        elif n=='Date & time':
+            self.clockFormat()
+            self.choice('First day of the week',['Monday','Sunday'],self.api.get('Calendar',{}).get('week','Monday'),
+                        lambda v:self.pref('Calendar','week',v),'Applies to the Calendar widget.')
+        elif n=='Privacy':
+            self.alerts()
+            self.switchPref('Browser','Resume last visit','resume')
+            self.dest('Browser','Recent sites and shortcuts')
+        elif n in ('Camera','Location'):
+            self.card(n+' access','Review access in the app that uses it. For websites, open the site permissions in your browser.')
+        advanced={'Display':'Screen layout and resolution','Sound':'Audio mixer','Microphone':'Input devices',
+                  'Power & battery':'Sleep and charging','Wi-Fi':'Connection profiles','Bluetooth':'Pair a new device',
+                  'Notifications':'Per-app notifications','Multitasking':'Window switching','Installed apps':'Manage installed software',
+                  'Startup apps':'Other sign-in entries','Date & time':'System clock and time zone','Privacy':'Recent file history'}
+        if n in advanced:
+            self.section('Open in Software Center' if n=='Installed apps' else 'Open in system settings')
+            self.external(n,advanced[n])
+
     def category(self,n):
         host=self.host
         if n=='Home':
@@ -458,15 +719,10 @@ class Preferences(QWidget):
             self.alerts()
         elif n=='Personalization':
             self.toggle('Start with a clean desktop','cleanStartup',False,'Restore your saved board with Ctrl + Shift + Space.')
-            def sidebar(choice):
-                self.api.set('floatingRail',choice=='Transparent')
-                self.api.set('clearRail',choice=='Rings')
-            current='Transparent' if self.api.get('floatingRail',True) else 'Rings' if self.api.get('clearRail',False) else 'Filled'
-            self.choice('Sidebar style',('Transparent','Rings','Filled'),current,sidebar,
-                        'Transparent keeps only activity, focus and hover indicators.')
+            self.sidebarStyle()
             self.jump('Show sidebar' if host.railHidden else 'Hide sidebar',lambda:(host.close_panel(),host.toggle_rail()),'pin')
             self.toggle('Desktop clock','desktopClock',True,'Show the date and time when no widgets are open.')
-            self.toggle('Plain purple background','plain',False,'Hide the Horizon landscape on the empty desktop.')
+            self.backdrop()
             self.card('Free layout','Move and resize widgets independently.',Switch(self.api,'Free layout',host.free,host.set_free))
             def balance():
                 host.set_free(False);host.balance();host.close_panel()
@@ -487,9 +743,14 @@ class Preferences(QWidget):
             self.alerts()
             self.dest('Browser','Recent sites and shortcuts')
         topics=REG['settings'].get(n,[])
-        if topics:
+        if any(t in LOCAL_PAGES for t in topics):
+            self.section('Settings')
+            for topic in topics:
+                if topic in LOCAL_PAGES:self.device(topic)
+        if any(t not in LOCAL_PAGES for t in topics):
             self.section('Open in system settings')
-            for topic in topics:self.device(topic)
+            for topic in topics:
+                if topic not in LOCAL_PAGES:self.device(topic)
 
     def widgetOptions(self,n):
         self.jump('Open '+n+'    ·    '+APPS[n].get('design',''),lambda:self.api.launch(n),n)
@@ -502,7 +763,7 @@ class Preferences(QWidget):
             return getattr(tiles.get(target),'body',None)
         if n=='Today':
             self.toggle('Desktop clock','desktopClock',True,'Click the clock on an empty desktop to open Today.')
-            self.choice('Clock format',['24-hour','12-hour'],api.get('Today',{}).get('format','24-hour'),lambda v:self.pref('Today','format',v))
+            self.clockFormat()
             self.switchPref('Today','Show completed tasks','completed')
             self.dest('Calendar','Start of the week')
         elif n=='Focus':
@@ -529,7 +790,8 @@ class Preferences(QWidget):
         elif n=='Spotify':
             self.toggle('Snow','snow',True)
             self.toggle('Animation effects','motion',True,'Controls movement throughout the workspace.')
-            self.card('Record speed','Open This laptop in Spotify and tap the beat to set the tempo for the current song.')
+            self.toggle('Estimate BPM','media.autoTempo',True,'Use 12 seconds of Spotify output in memory while the widget is visible. No microphone or saved audio.')
+            self.card('Record speed','Open This laptop in the Spotify widget to tap the beat or enter BPM. Reset returns to the song tempo.')
         elif n=='J.A.R.V.I.S':
             self.choice('Chat assistant',['Codex','Claude Code'],api.get('assistant','Codex'),lambda v:api.set('assistant',v))
             self.toggle('Animation effects','motion',True,'Controls movement throughout the workspace.')

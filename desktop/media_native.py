@@ -3,17 +3,21 @@ import json
 import math
 import random
 import shutil
+import sys
 import time
 from pathlib import Path
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QRectF, QPointF, QTimer, QProcess, QTemporaryDir
-from PyQt6.QtGui import (QColor, QFont, QPainter, QPainterPath, QPen, QPixmap,
+from PyQt6.QtGui import (QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap,
                          QLinearGradient, QRadialGradient, QConicalGradient, QPolygonF,
                          QTextCursor, QTextCharFormat, QTextBlockFormat)
 from PyQt6.QtWidgets import (QAbstractButton, QWidget, QSlider, QPushButton,
                              QVBoxLayout, QHBoxLayout, QPlainTextEdit,
-                             QTextBrowser, QLabel, QDialog)
+                             QTextBrowser, QLabel, QDialog, QSpinBox)
+
+from tempo_math import tapped
+from tempo_source import Probe
 
 NO = Qt.PenStyle.NoPen
 CENTER = Qt.AlignmentFlag.AlignCenter
@@ -124,6 +128,23 @@ class Control(QAbstractButton):
         if self.key == 'core':
             self.parentWidget().reactor(p,w,hot)
             return
+        if self.key == 'tempo':
+            owner = self.parentWidget()
+            if hot:
+                p.setBrush(QColor(242,216,255,25))
+                p.drawRoundedRect(rect,8,8)
+            p.setPen(NO)
+            p.setBrush(LAV)
+            for i,scale in enumerate([.6,.87,.43,1,.72]):
+                if owner.playing() and owner.animate:
+                    scale=.38+.62*abs(math.sin(owner.beat*math.pi+i*.7))
+                size=scale*h*.60
+                p.drawRoundedRect(QRectF(4+i*5,(h-size)/2,2.6,size),1.3,1.3)
+            px=min(16,max(10,round(h*.5)))
+            while px>9 and QFontMetrics(font(px,600)).horizontalAdvance(self.text())>w-35:
+                px-=1
+            text(p,QRectF(32,0,w-35,h),self.text(),px,LAV,600)
+            return
         if self.key in ('device','codex','claude','talk'):
             primary = self.key == 'talk'
             clr = INK if primary else WHITE
@@ -141,7 +162,7 @@ class Control(QAbstractButton):
                 if self.key == 'talk':
                     iconx = max(9, (w-size*6.5-22)*.5)
                 else:
-                    iconx = 10
+                    iconx = 10 if w>=90 else (w-14)/2
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.setPen(QPen(clr,1.4))
                 y = h/2
@@ -152,6 +173,7 @@ class Control(QAbstractButton):
                 else:
                     p.drawRoundedRect(QRectF(iconx,y-6,14,10),2,2)
                     p.drawLine(QPointF(iconx-2,y+6),QPointF(iconx+16,y+6))
+                    if w<90:return
                 rect.adjust(21,0,0,0)
             text(p,rect,self.text(),size,clr,600 if primary else 500,CENTER)
             return
@@ -217,6 +239,7 @@ class Wave(QSlider):
     def mousePressEvent(self,e):
         if e.button()==Qt.MouseButton.LeftButton:
             self.drag=True
+            self.parentWidget().probe.release()
             self.point(e.position().x())
 
     def mouseMoveEvent(self,e):
@@ -251,7 +274,7 @@ class Wave(QSlider):
         p.setPen(QPen(QColor(227,207,255,165), 3, Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap))
         p.drawLine(QPointF(x,0),QPointF(width,0))
         path=QPainterPath(QPointF(0,0))
-        phase=self.parentWidget().elapsed*3.8
+        phase=self.parentWidget().beat*math.tau
         for i in range(1,int(x),2):
             path.lineTo(i,min(1,i/8,(x-i)/8)*min(5,y*.44)*math.sin(i*.26-phase))
         path.lineTo(x,0)
@@ -268,22 +291,154 @@ class Wave(QSlider):
             p.drawRoundedRect(QRectF(-4,1-y,width+8,2*y-2),6,6)
 
 
+def valid_bpm(value):
+    if type(value) in (int,float) and 30<=value<=300:
+        return value
+
+
+class TempoDialog(QDialog):
+    """Live, modeless track details. Status polls must not discard in-progress edits."""
+    def __init__(self,owner):
+        super().__init__(owner)
+        self.setWindowTitle('Spotify · This laptop')
+        self.setStyleSheet('QDialog{background:#201a31;}'+STYLE+"""
+            QSpinBox{background:#302843;color:#fbf8ff;border:1px solid #776194;
+                     border-radius:9px;padding:2px 7px;}
+            QSpinBox:focus{border-color:#d7beff;}
+        """)
+        self.title=QLabel()
+        self.title.setTextFormat(Qt.TextFormat.PlainText)
+        self.title.setStyleSheet('font-size:17px;font-weight:600;color:#fbf8ff;')
+        self.title.setMinimumWidth(320)
+        self.title.setMaximumWidth(380)
+        self.subtitle=QLabel()
+        self.subtitle.setTextFormat(Qt.TextFormat.PlainText)
+        self.info=QLabel()
+        self.info.setStyleSheet('color:#d6bcff;font-weight:600;')
+        self.info.setWordWrap(True)
+        self.spin=QSpinBox()
+        self.spin.setRange(30,300)
+        self.spin.setSuffix(' BPM')
+        self.spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        self.spin.setAccessibleName('Beats per minute')
+        self.spin.valueChanged.connect(self.edited)
+        self.spin.lineEdit().textEdited.connect(self.edited)
+        self.apply=btn('Set BPM',lambda:self.save(self.spin.value()),True)
+        self.tap=btn('Tap tempo',self.tap_beat)
+        self.reset=btn('Reset',lambda:self.save(None))
+        self.reset.setToolTip('Remove the manual tempo for this track')
+        self.retry=btn('Retry estimate',lambda:owner.set_tempo(retry=True))
+        self.hint=QLabel()
+        self.hint.setTextFormat(Qt.TextFormat.PlainText)
+        self.hint.setStyleSheet('font-size:12px;color:#c5b8d8;')
+        self.hint.setWordWrap(True)
+        box=QVBoxLayout(self)
+        box.setContentsMargins(18,18,18,18)
+        box.setSpacing(10)
+        box.addWidget(self.title)
+        box.addWidget(self.subtitle)
+        box.addWidget(self.info)
+        box.addSpacing(3)
+        def row(*controls):
+            line=QHBoxLayout()
+            for control in controls:
+                control.setMinimumHeight(34)
+                line.addWidget(control,1)
+            box.addLayout(line)
+        row(self.spin,self.apply)
+        row(self.tap,self.reset)
+        box.addWidget(self.hint)
+        box.addWidget(self.retry)
+        self.retry.setMinimumHeight(34)
+        box.addSpacing(4)
+        row(btn('Open Spotify',self.launch),btn('Close',self.reject))
+        self.current=None
+
+    def edited(self):
+        self.dirty=True
+
+    def launch(self):
+        owner=self.parentWidget()
+        self.accept()
+        owner.api.rpc('app',{'name':'Spotify','action':'start'},
+                      lambda _,err:owner.api.toast(err) if err and not sip.isdeleted(owner) else None)
+
+    def save(self,bpm,*,from_tap=False):
+        owner=self.parentWidget()
+        if not owner.titlekey:return
+        if not from_tap:owner.taps.clear()
+        saved=owner.api.get('media.tempo',{})
+        beats=saved.copy() if isinstance(saved,dict) else {}
+        if bpm is None:
+            beats.pop(owner.titlekey,None)
+            beats.pop(owner.legacykey,None)
+        else:
+            beats[owner.titlekey]=bpm
+        self.current=None
+        owner.api.set('media.tempo',beats)
+
+    def tap_beat(self):
+        owner=self.parentWidget()
+        now=time.monotonic()
+        taps=owner.taps
+        if taps and now-taps[-1]<.16:return
+        if taps and now-taps[-1]>2.2:taps.clear()
+        taps.append(now)
+        del taps[:-9]
+        bpm=tapped(taps)
+        if bpm:self.save(bpm,from_tap=True)
+        else:self.refresh()
+
+    def refresh(self):
+        owner=self.parentWidget()
+        editable=bool(owner.titlekey)
+        name=owner.data['title'] if editable else 'No track playing'
+        byline=' · '.join(owner.data[k] for k in ('artist','album') if owner.data.get(k))
+        self.title.setText(self.title.fontMetrics().elidedText(name,Qt.TextElideMode.ElideRight,320))
+        self.subtitle.setText(self.subtitle.fontMetrics().elidedText(byline,Qt.TextElideMode.ElideRight,320))
+        self.subtitle.setVisible(bool(editable and byline))
+        self.info.setText(owner.tempo)
+        target=(owner.titlekey,owner.bpm)
+        if self.current!=target:
+            if not self.current or self.current[0]!=owner.titlekey or not self.dirty:
+                self.spin.setValue(round(owner.bpm or 120))
+                self.dirty=False
+            self.current=target
+        for control in (self.spin,self.apply,self.tap):
+            control.setEnabled(editable)
+        count=len(owner.taps)
+        self.tap.setText(f'Tap tempo · {count}/4' if 0<count<4 else 'Tap tempo')
+        self.reset.setEnabled(bool(owner.override or count))
+        self.retry.setVisible(owner.can_estimate and not owner.analyzing)
+        if not editable:
+            note=owner.error or 'Play a song in Spotify or another desktop player to connect.'
+        elif count>=4:
+            note='Keep tapping to refine the tempo.' if tapped(owner.taps) else 'Tap at a steady pace, once per beat.'
+        else:
+            note='Enter 30–300 BPM or tap at least four beats. This changes only the animation.'
+        self.hint.setText(note)
+
+
 class Spotify(QWidget):
     def __init__(self,api):
         super().__init__()
         self.api=api
         self.record=QPixmap(api.asset('media-can.png'))
-        self.phase=self.elapsed=0
+        self.phase=self.beat=self.elapsed=0
         self.data={}
         self.error=''
         self.serial=self.pending=self.length=0
         self.last=self.when=time.monotonic()
         self.titlekey=None
         self.taps=[]
+        self.probe=Probe()
+        self.destroyed.connect(self.probe.release)
+        self.panel=None
         self.bg=QPixmap()
         rng=random.Random(17)
         self.stars=[(rng.random(),rng.random(),rng.uniform(.5,1.4),rng.uniform(13,31)) for _ in range(70)]
         self.device=Control(self,'device','This laptop',self.details)
+        self.badge=Control(self,'tempo','Tempo',self.details)
         self.order=Order(self,'transport',('previous','play','next'))
         self.order.add('previous','Previous track',lambda:self.request('previous'))
         self.order.add('play','Connect Spotify',self.play)
@@ -300,13 +455,16 @@ class Spotify(QWidget):
         return self.data.get('available') and self.data.get('playing')
 
     def preferences(self,key=None):
-        if key not in (None,'motion','snow','media.tempo'):return
-        if key=='media.tempo':self.set_tempo()
+        if key in ('media.tempo','media.autoTempo'):
+            self.set_tempo()
+            return
+        if key not in (None,'motion','snow'):return
         self.animate=self.api.get('motion',True) not in (False,'Reduced','reduced')
         self.snow=self.api.get('snow',True)
+        # Carry fractional beats across status polls. Only restart time after a pause.
+        if not self.clock.isActive() or key=='motion':self.last=time.monotonic()
         self.clock.stop()
         self.poll.stop()
-        self.last=time.monotonic()
         if self.isVisible():
             if self.playing():self.clock.start(34 if self.animate else 500)
             self.poll.start(2600 if self.data.get('available') else 6000)
@@ -320,9 +478,12 @@ class Spotify(QWidget):
         self.poll.stop()
         self.clock.stop()
         self.wave.drag=False
+        self.probe.release()
+        if self.panel:self.panel.close()
 
     def request(self,action='status',seconds=0):
         if action=='status' and (self.pending or self.wave.drag):return
+        if action!='status':self.probe.release()
         self.serial+=1
         seq=self.pending=self.serial
 
@@ -340,14 +501,24 @@ class Spotify(QWidget):
         else:self.details()
 
     def set_data(self,data):
-        self.data=data
-        self.when=time.monotonic()
+        now=time.monotonic()
         available=bool(data.get('available'))
-        key=json.dumps([data.get(k) for k in ('artist','title','album')],ensure_ascii=False)
+        metadata=tuple(data.get(k) for k in ('artist','title','album'))
+        track_id=data.get('track_id')
+        self.legacykey=json.dumps(metadata,ensure_ascii=False)
+        self.trackkey=(track_id,*metadata) if available and track_id and data.get('title') else None
+        key=json.dumps(self.trackkey or metadata,ensure_ascii=False) if available and data.get('title') else None
         if self.titlekey!=key:
+            self.probe.release()
             self.taps=[]
             self.wave.drag=False
             self.titlekey=key
+        elif self.playing() and data.get('position')!=self.data.get('position'):
+            # Discard partial audio when another controller seeks during the sample.
+            jump=(data.get('position') or 0)-(self.data.get('position') or 0)-(now-self.when)
+            if abs(jump)>2:self.probe.release()
+        self.data=data
+        self.when=now
         for k in ['previous','next']:
             self.order.controls[k].setEnabled(available)
         play=self.order.controls['play']
@@ -361,13 +532,38 @@ class Spotify(QWidget):
         self.preferences()
         self.tick()
 
-    def set_tempo(self):
+    def set_tempo(self,*,retry=False):
         saved=self.api.get('media.tempo',{})
-        self.override=saved.get(self.titlekey) if isinstance(saved,dict) else None
-        if not isinstance(self.override,(float,int)) or not 30<=self.override<=300:self.override=None
-        bpm=self.override or self.data.get('bpm')
-        self.lap=max(22,min(46,3840/bpm)) if bpm else 32
-        self.tempo=(('Tapped · ' if self.override else '')+str(round(bpm))+' BPM' if bpm else 'Tempo unavailable')+f' · {round(self.lap)} s per turn'
+        self.override=None
+        if self.titlekey and isinstance(saved,dict):
+            self.override=valid_bpm(saved.get(self.titlekey,saved.get(self.legacykey)))
+        metadata=valid_bpm(self.data.get('bpm')) if self.data.get('available') else None
+        auto=self.api.get('media.autoTempo',True)
+        eligible=(self.trackkey and self.data.get('spotify') is True and not metadata and
+                  not self.override and auto is True and '--test' not in sys.argv)
+        self.can_estimate=bool(eligible and self.playing() and self.isVisible()
+                               and not self.wave.drag and not self.pending)
+        estimate,self.analyzing=self.probe.read(self.trackkey if eligible else None,
+                                                self.can_estimate,retry=retry and self.can_estimate)
+        self.bpm=self.override or metadata or valid_bpm(estimate)
+        # A full turn spans 64 beats. Keep the neutral animation while BPM is unknown.
+        self.lap=3840/(self.bpm or 120)
+        if self.bpm:
+            source='Manual' if self.override else 'Track' if metadata else 'Estimated'
+            badge=('≈' if source=='Estimated' else '')+f'{round(self.bpm)} BPM'
+            self.tempo=f'{source} · {badge} · {self.lap:.1f} s per turn'
+        elif self.analyzing:
+            badge='BPM…'
+            self.tempo='Estimating BPM from 12 seconds of Spotify audio…'
+        else:
+            badge='— BPM'
+            self.tempo='Automatic tempo is off' if not auto else 'Tempo unavailable'
+        self.badge.setText(badge)
+        self.badge.setAccessibleName(self.tempo+' · Edit tempo')
+        self.badge.setToolTip(self.tempo+' · Edit tempo')
+        self.badge.update()
+        if self.panel and self.panel.isVisible():self.panel.refresh()
+        self.update()
 
     def tick(self):
         now=time.monotonic()
@@ -375,65 +571,21 @@ class Spotify(QWidget):
             dt=now-self.last
             self.elapsed+=dt
             self.phase=(self.phase+dt*360/self.lap)%360
+            self.beat=self.phase*64/360%1
         self.last=now
         if not self.wave.drag:
             pos=(self.data.get('position') or 0)+(now-self.when if self.playing() else 0)
             self.wave.setValue(round(min(self.length,max(0,pos))*10000/self.length) if self.length else 0)
         self.wave.update()
+        self.badge.update()
         self.update()
 
     def details(self):
-        dialog=QDialog(self)
-        dialog.setWindowTitle('Spotify · This laptop')
-        dialog.setStyleSheet('QDialog{background:#201a31;}'+STYLE)
-        box=QVBoxLayout(dialog)
-        title=QLabel()
-        title.setTextFormat(Qt.TextFormat.PlainText)
-        title.setWordWrap(True)
-        title.setMaximumWidth(340)
-        title.setMaximumHeight(65)
-        info=QLabel()
-        box.addWidget(title);box.addWidget(info)
-        def update():
-            title.setText(' · '.join(self.data.get(k) or '' for k in ('title','artist','album')).strip(' ·') if self.data.get('available') else
-                          self.error or 'Play a song in Spotify or another desktop player to connect.')
-            info.setText(self.tempo)
-            tap.setEnabled(bool(self.data.get('available') and self.data.get('title')))
-            reset.setVisible(bool(self.override))
-            count=len(self.taps)
-            tap.setText(f'Tap the beat · {count} / 4' if 0<count<4 else 'Keep tapping to refine' if count else 'Tap tempo')
-        def change(clear=False):
-            saved=self.api.get('media.tempo',{})
-            beats=saved.copy() if isinstance(saved,dict) else {}
-            t=time.monotonic()
-            if clear:
-                beats.pop(self.titlekey,None)
-                self.taps=[]
-            else:
-                if self.taps and t-self.taps[-1]<.2:return
-                if self.taps and t-self.taps[-1]>2:self.taps=[]
-                self.taps=(self.taps+[t])[-9:]
-                if len(self.taps)<4:
-                    update()
-                    return
-                beats[self.titlekey]=round(60*(len(self.taps)-1)/(t-self.taps[0]))
-            self.api.set('media.tempo',beats)
-            self.set_tempo()
-            update()
-        def launch():
-            dialog.accept()
-            self.api.rpc('app',{'name':'Spotify','action':'start'},lambda _,err:self.api.toast(err) if err and not sip.isdeleted(self) else None)
-        tap=btn('Tap tempo',change)
-        reset=btn('Use track tempo',lambda:change(True))
-        for b in [tap,reset,btn('Open Spotify',launch,True),btn('Close',dialog.reject)]:
-            b.setMinimumHeight(35)
-            box.addWidget(b)
-        timer=QTimer(dialog)
-        timer.timeout.connect(update)
-        timer.start(500)
-        update()
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.open()
+        if not self.panel:self.panel=TempoDialog(self)
+        self.panel.refresh()
+        self.panel.show()
+        self.panel.raise_()
+        self.panel.activateWindow()
 
     def resizeEvent(self,e):
         self.arrange()
@@ -444,7 +596,10 @@ class Spotify(QWidget):
         tall=w<h and not compact
         m=max(10,round(min(w*.059,h*.09)))
         bh=max(24,min(round(h*.074),39))
-        self.device.setGeometry(w-m-round(bh*1.6+72),m//2,round(bh*1.6+72),bh)
+        dw=min(round(bh*1.6+72),w-2*m-94)
+        if dw<90:dw=36
+        self.device.setGeometry(w-m-dw,m//2,dw,bh)
+        self.badge.setGeometry(m-4,m//2,min(128,w-2*m-dw),bh)
         if compact:
             size=round(min(h*.23,w*.136,60))
             x,y=w*.64,h*.47
@@ -533,11 +688,6 @@ class Spotify(QWidget):
         p.rotate(13)
         image(p,QRectF(-r*.448,-r*1.12,r*.896,r*2.24),self.record)
         p.restore()
-        p.setPen(NO)
-        p.setBrush(LAV)
-        for i,scale in enumerate([.6,.87,.43,1,.72]):
-            size=(.38+.62*abs(math.sin(self.elapsed*4+i*.7)) if self.playing() else scale)*self.device.height()*.6
-            p.drawRoundedRect(QRectF(self.track.x()+i*5,self.device.geometry().center().y()-size/2,2.6,size),1.3,1.3)
         tr=self.track
         title=self.data.get('title') or 'Spotify'
         artist=self.data.get('artist') or ('Unknown artist' if self.data.get('available') else 'Start a song')

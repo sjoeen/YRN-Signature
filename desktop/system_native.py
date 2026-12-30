@@ -251,7 +251,34 @@ def applications():
                    and app.get_id()!='ion-workspace.desktop'],key=lambda a:a[1].casefold())
 
 
+def settings_status(page):
+    """Read only the services shown on this settings page."""
+    from device_settings import EXTRA,read
+    if page in EXTRA:return read(page)
+    if page=='Storage':
+        import shutil
+        return dict(space=shutil.disk_usage(Path.home()))
+    if page=='Sound':
+        return dict(volume=soft(audio,'SINK'),mic=soft(audio,'SOURCE'),outputs=soft(outputs,default=[]))
+    if page=='Microphone':return dict(mic=soft(audio,'SOURCE'))
+    if page=='Power & battery':
+        listing=soft(command,'powerprofilesctl','list',default='')
+        modes=re.findall(r'^\s*\*?\s*([a-z-]+):\s*$',listing,re.M)
+        return dict(battery=soft(charge),profile=soft(command,'powerprofilesctl','get'),
+                    modes=[name for name in PROFILE if name in modes])
+    if page not in ('Display','Wi-Fi','Bluetooth'):
+        raise ValueError('Unknown device page.')
+    bus=(dbus.SessionBus if page=='Display' else dbus.SystemBus)(private=True)
+    try:
+        if page=='Display':return dict(light=soft(display,bus))
+        if page=='Wi-Fi':return dict(wifi=soft(network,bus,True))
+        return dict(bt=soft(bluetooth,bus))
+    finally:
+        bus.close()
+
+
 def snapshot(page):
+    if page.startswith('settings/'):return settings_status(page.partition('/')[2])
     session=dbus.SessionBus(private=True)
     system=None
     try:
@@ -280,10 +307,14 @@ def snapshot(page):
 
 
 def act(action,value=None):
+    if action.startswith('pointer/'):
+        from device_settings import update
+        return update(action[8:],value)
     if action=='volume':
         return command('wpctl','set-volume','@DEFAULT_AUDIO_SINK@',str(max(0,min(100,int(value))))+'%')
     if action in ('mute','mic'):
-        return command('wpctl','set-mute','@DEFAULT_AUDIO_'+('SINK' if action=='mute' else 'SOURCE')+'@','toggle')
+        mode=('1' if value else '0') if type(value) is bool else 'toggle'
+        return command('wpctl','set-mute','@DEFAULT_AUDIO_'+('SINK' if action=='mute' else 'SOURCE')+'@',mode)
     if action=='output' and any(value==s[0] for s in outputs()):
         return command('pactl','set-default-sink',value)
     if action=='wifi':

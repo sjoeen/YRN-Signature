@@ -78,7 +78,8 @@ def desktop_music(action='status',seconds=0):
         def priority(name):
             app=name[len(prefix):].split('.')[0].lower()
             return (app not in ('spotify','spotifyd'),name)
-        owner=bus.get_name_owner(min(candidates,key=priority))
+        source=min(candidates,key=priority)
+        owner=bus.get_name_owner(source)
         target=bus.get_object(owner,'/org/mpris/MediaPlayer2',introspect=False)
         props=dbus.Interface(target,'org.freedesktop.DBus.Properties')
         iface=prefix+'Player'
@@ -97,7 +98,8 @@ def desktop_music(action='status',seconds=0):
         artist=', '.join(map(str,artists)) if isinstance(artists,(list,tuple)) else str(artists)
         try:bpm=float(meta.get('xesam:audioBPM',0))
         except (TypeError,ValueError):bpm=0
-        return dict(available=True,title=str(meta.get('xesam:title','')),artist=artist,
+        return dict(available=True,spotify=source==prefix+'spotify',track_id=str(meta.get('mpris:trackid','')),
+                    title=str(meta.get('xesam:title','')),artist=artist,
                     album=str(meta.get('xesam:album','')),playing=state.get('PlaybackStatus')=='Playing',
                     position=max(0,int(state.get('Position',0)))/1e6,
                     length=max(0,int(meta.get('mpris:length',0)))/1e6,
@@ -114,8 +116,8 @@ def music(action='status',seconds=0):
     if action in ('play','pause','play-pause','next','previous'):player(action)
     if action=='seek':player('position',str(max(0,float(seconds))))
     try:
-        fields=player('metadata','--format','{{title}}|||{{artist}}|||{{album}}|||{{mpris:length}}|||{{mpris:artUrl}}').split('|||')
-        title,artist,album,length,art=fields
+        fields=player('metadata','--format','{{title}}|||{{artist}}|||{{album}}|||{{mpris:length}}|||{{mpris:artUrl}}|||{{playerName}}|||{{mpris:trackid}}').split('|||')
+        title,artist,album,length,art,source,track_id=fields
         status=player('status')
         try:
             bpm=float(player('metadata','xesam:audioBPM'))
@@ -123,7 +125,7 @@ def music(action='status',seconds=0):
         except (ValueError,sp.TimeoutExpired):bpm=None
         try:pos=float(player('position'))
         except ValueError:pos=0
-        return dict(available=True,bpm=bpm,title=title,artist=artist,album=album,playing=status=='Playing',position=pos,length=float(length or 0)/1e6,art=art if art.startswith('https://') else '')
+        return dict(available=True,spotify=source=='spotify',track_id=track_id,bpm=bpm,title=title,artist=artist,album=album,playing=status=='Playing',position=pos,length=float(length or 0)/1e6,art=art if art.startswith('https://') else '')
     except ValueError:return {'available':False}
 TOOLS={'Spotify':['spotify'],'Discord':['discord'],'Steam':['steam'],'Teams':['teams-for-linux','teams'],'Browser':['firefox','brave-browser','google-chrome','chromium'],'VS Code':['code','codium'],'Terminal':['konsole','gnome-terminal','x-terminal-emulator','xterm'],'Obsidian':['obsidian']}
 def tool(name):return binary(*TOOLS[name])
