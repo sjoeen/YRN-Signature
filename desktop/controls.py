@@ -24,7 +24,7 @@ QScrollArea>QWidget {background:transparent}
 QSlider::groove:horizontal {height:20px;background:#574766;border-radius:10px}
 QSlider::sub-page:horizontal {background:#f0dafe;border-radius:10px}
 QSlider::handle:horizontal {background:#513466;border:2px solid #f0dafe;width:5px;margin:1px 0;border-radius:4px}
-QSlider:focus::groove:horizontal {border:1px solid #d4bfff}
+QSlider::groove:horizontal:focus {border:1px solid #d4bfff}
 QSlider::groove:horizontal:disabled {background:#493c59}
 QSlider::sub-page:horizontal:disabled {background:#807688}
 QFrame#surface {background:rgba(23,15,41,132); border:1px solid #403552; border-radius:14px}
@@ -499,6 +499,7 @@ class ControlCenter(QWidget):
         for title,icon,action in [('Overview','tile','overview'),('Clipboard','clipboard','clipboard'),('Quiet','quiet','dnd')]:
             b=button(title,lambda k=action:self.run(k,leave=True),self.api.icon(icon),
                      tip='Toggle KDE Do Not Disturb' if action=='dnd' else title)
+            b.setStyleSheet("padding:8px 3px")
             quick.addWidget(b,1)
         row(self.box,one('System tray','group'),None,button('Sound settings',lambda:self.settings('Sound'),kind='sub'))
         self.tray=QGridLayout();self.tray.setAlignment(Qt.AlignmentFlag.AlignLeft)

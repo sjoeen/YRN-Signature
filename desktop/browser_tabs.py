@@ -127,6 +127,7 @@ class Tabs(QWidget):
             key(self,seq,fn)
         self.new_tab()
         api.changed.connect(self.preference)
+        QApplication.styleHints().colorSchemeChanged.connect(self.system_colors)
 
     def resizeEvent(self,event):
         self.fit_bar()
@@ -251,9 +252,20 @@ class Tabs(QWidget):
                 view=self.stack.widget(i)
                 if isinstance(view,self.viewClass):self.colors(view)
 
+    def system_colors(self):
+        if self.api.get('Browser',{}).get('scheme')=='System':self.preference('Browser')
+
+    def changeEvent(self,event):
+        super().changeEvent(event)
+        if event.type()==QEvent.Type.PaletteChange and hasattr(self,'stack'):
+            self.system_colors()
+
     def colors(self,view):
         theme=self.api.get('Browser',{}).get('scheme','Dark')
-        view.page().setBackgroundColor(QColor('#171521' if theme=='Dark' else '#ffffff'))
+        scheme=QApplication.styleHints().colorScheme()
+        dark=scheme==Qt.ColorScheme.Dark or (scheme==Qt.ColorScheme.Unknown and
+              QApplication.palette().color(QPalette.ColorRole.Window).lightness()<128)
+        view.page().setBackgroundColor(QColor('#171521' if theme=='Dark' or dark else '#ffffff'))
         view.settings().setAttribute(self.web.QWebEngineSettings.WebAttribute.ForceDarkMode,theme=='Dark')
 
     def navigate(self,url):

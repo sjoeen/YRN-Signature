@@ -1,0 +1,14 @@
+{
+  "KPlugin": {
+    "Id": "yrn-orbit",
+    "Name": "YRN Orbit",
+    "Description": "Plum backgrounds and lavender highlights for Plasma notifications and menus",
+    "Version": "1.0",
+    "Authors": [
+      {
+        "Name": "YRN Signature"
+      }
+    ]
+  },
+  "X-Plasma-API": "5.0"
+}
