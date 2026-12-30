@@ -894,118 +894,34 @@ class GitHub(Library):
         dlg.open()
 
 
-class Graph(QWidget):
-    def __init__(self, name, color, host):
-        super().__init__()
-        self.host = host
-        self.name, self.tint = name, QColor(color)
-        self.samples = []
-        self.setMinimumSize(0, 0)
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        self.setAccessibleName(name)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setCursor(Qt.CursorShape.OpenHandCursor)
-        self.origin=None
-
-    def mousePressEvent(self,event):
-        if event.button()==Qt.MouseButton.LeftButton:
-            self.origin=event.globalPosition().toPoint()
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
-
-    def mouseReleaseEvent(self,event):
-        origin, self.origin = self.origin, None
-        self.setCursor(Qt.CursorShape.OpenHandCursor)
-        end=event.globalPosition().toPoint()
-        if origin is None or (end-origin).manhattanLength()<QApplication.startDragDistance():
-            return
-        host=self.host
-        for name,other in host.graphs.items():
-            if other.rect().contains(other.mapFromGlobal(end)):
-                host.move_chart(self.name,host.charts.indexOf(other))
-                break
-
-    def keyPressEvent(self,event):
-        if event.modifiers()&CTRL and event.key() in (K.Key_Left,K.Key_Right):
-            host=self.host
-            host.move_chart(self.name,host.charts.indexOf(self)+(-1 if event.key()==K.Key_Left else 1))
-        else:
-            super().keyPressEvent(event)
-
-    def sample(self, value, detail):
-        self.samples = self.samples[-59:]+[value]
-        self.setToolTip(detail+' · Drag or use Ctrl+←/→ to reorder')
-        self.setAccessibleDescription(detail)
-        self.update()
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        w,h = self.width(), self.height()
-        p.setPen(QPen(self.tint,1) if self.hasFocus() else Qt.PenStyle.NoPen)
-        p.setBrush(QColor('#282139'))
-        p.drawRoundedRect(QRectF(0,0,w,h), 11,11)
-        p.setPen(self.tint)
-        font = p.font()
-        font.setBold(True)
-        font.setPixelSize(11)
-        p.setFont(font)
-        p.drawText(8,16,self.name)
-        n = self.samples[-1] if self.samples else None
-        font.setPixelSize(min(28,max(14,min(w//4,h//4))))
-        p.setFont(font)
-        p.setPen(QColor('#f4edff'))
-        p.drawText(7,20+font.pixelSize(),f'{n:.0f}%' if n is not None else '—')
-        top = 27+font.pixelSize()
-        if h-top>10:
-            p.setPen(QPen(QColor('#493a5e'),.6))
-            for i in (0,.5,1):
-                y=top+i*(h-top-6)
-                p.drawLine(QPointF(7,y),QPointF(w-7,y))
-            path = QPainterPath()
-            start = previous = None
-            for i,s in enumerate(self.samples):
-                if s is None:
-                    previous = None
-                    continue
-                pt = QPointF(w-7-(len(self.samples)-1-i)*(w-14)/59, h-6-max(0,min(s,100))*(h-top-6)/100)
-                if previous is None:
-                    path.moveTo(pt)
-                    start = pt
-                else:
-                    path.lineTo(pt)
-                previous = pt
-            if previous is not None and start is not None:
-                gradient = QLinearGradient(0,top,0,h)
-                color = QColor(self.tint)
-                color.setAlpha(101)
-                gradient.setColorAt(0,color)
-                color.setAlpha(4)
-                gradient.setColorAt(1,color)
-                fill=QPainterPath(path)
-                fill.lineTo(previous.x(),h-6)
-                fill.lineTo(start.x(),h-6)
-                fill.closeSubpath()
-                p.fillPath(fill,gradient)
-                p.setBrush(Qt.BrushStyle.NoBrush)
-                p.setPen(QPen(self.tint,1.8))
-                p.drawPath(path)
-                p.drawEllipse(previous,2,2)
-        p.end()
+from bloom import Headline, History, Reading, ViewChoice, TILE, sample_stamp
 
 
 class Performance(Tool):
     def __init__(self,name,api):
         super().__init__(name,api)
-        self.page = dropdown(['Overview','Applications','Power'], 'Performance view')
+        self.root.setContentsMargins(15,8,15,15)
+        self.root.setSpacing(9)
+        self.page = ViewChoice()
+        self.more.setStyleSheet('QPushButton{padding:0;border-radius:14px;background:rgba(255,201,248,18);'
+                                'color:#dec2df} QPushButton:hover,QPushButton:focus{border:1px solid #ffc0dc}')
+        self.headline = Headline()
         self.summary = label('Connecting…')
-        self.root.addLayout(row((self.page,6),(self.summary,5),self.more))
+        self.summary.hide()
+        self.root.addLayout(row((self.headline,1),(self.summary,1),self.page,self.more))
         self.pages = QStackedWidget()
+        self.pages.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Ignored)
         self.root.addWidget(self.pages,1)
         self.overview = QWidget()
-        self.charts = QHBoxLayout(self.overview)
+        overview = QVBoxLayout(self.overview)
+        overview.setContentsMargins(0,0,0,0)
+        self.history=History()
+        overview.addWidget(self.history,1)
+        self.cards=QWidget()
+        overview.addWidget(self.cards)
+        self.charts = QHBoxLayout(self.cards)
         self.charts.setContentsMargins(0,0,0,0)
-        self.charts.setSpacing(5)
-        self.graphs = {n: Graph(n, c,self) for n,c in zip(('CPU','RAM','GPU'),TINT)}
+        self.graphs = {n: Reading(n,self) for n in ('CPU','RAM','GPU')}
         self.arrange()
         self.pages.addWidget(self.overview)
         self.pages.addWidget(self.rows)
@@ -1018,18 +934,46 @@ class Performance(Tool):
         self.rows.invoke.connect(self.controls)
         self.page.currentIndexChanged.connect(self.switch)
         self.timer = QTimer(self)
-        self.timer.setInterval(1600)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.timer.setInterval(1000)
         self.timer.timeout.connect(self.tick)
         self.metrics, self.states, self.loading = {}, {}, set()
 
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        w,h=self.width(),self.height()
+        short=h<198
+        edge=5 if w<350 or short else 15
+        self.root.setContentsMargins(edge,3 if short else 8,edge,edge)
+        self.root.setSpacing(3 if short else 9)
+        self.page.setFixedWidth(min(123,max(72,int(w*.30))))
+        self.more.setFixedWidth(29)
+        self.headline.setFixedHeight(30 if short else 48)
+        self.cards.setFixedHeight(min(76,max(40,int(h*.235))))
+        self.overview.layout().setSpacing(5 if short else 17)
+        self.charts.setSpacing(4 if w<350 else 9)
+
     def arrange(self):
-        for name in self.get('charts', list(self.graphs)):
-            if name in self.graphs:
-                self.charts.addWidget(self.graphs[name],1)
+        saved=self.get('charts',[])
+        if not isinstance(saved,list):saved=[]
+        order=list(dict.fromkeys([key for key in saved if isinstance(key,str) and key in self.graphs]+list(self.graphs)))
+        self.selection=order[0]
+        for name in order[1:]+order[:1]:
+            self.charts.addWidget(self.graphs[name],1)
+        self.redraw()
+
+    def redraw(self):
+        graph=self.graphs[self.selection]
+        self.headline.display(graph)
+        self.history.display(graph)
+
+    def select_graph(self,name):
+        self.selection=name
+        self.redraw()
 
     def rotate(self):
-        items = self.get('charts', list(self.graphs))
-        self.put('charts', items[1:]+items[:1])
+        order=[self.charts.itemAt(i).widget().name for i in range(self.charts.count())]
+        self.put('charts',order)
         self.arrange()
 
     def move_chart(self,name,index):
@@ -1037,11 +981,15 @@ class Performance(Tool):
         if name in order and 0 <= index < len(order):
             order.remove(name)
             order.insert(index,name)
-            self.put('charts',order)
+            self.put('charts',order[-1:]+order[:-1])
             self.arrange()
 
     def showEvent(self, e):
         super().showEvent(e)
+        tile=self.parentWidget()
+        if tile and tile.objectName()=='tile' and not tile.property('bloom'):
+            tile.setProperty('bloom',True)
+            tile.setStyleSheet(TILE)
         self.timer.start()
         self.tick()
 
@@ -1052,6 +1000,8 @@ class Performance(Tool):
     def switch(self, idx):
         self.pages.setCurrentIndex(idx)
         self.action.setVisible(idx>0)
+        self.headline.setVisible(idx==0)
+        self.summary.setVisible(idx>0)
         self.action.setText('App controls' if idx==1 else 'Power profile')
         if idx==1:
             self.refresh_states()
@@ -1060,36 +1010,30 @@ class Performance(Tool):
         menu_at(self.more,[('Rotate charts',self.rotate),('Power profile',self.profile),('Refresh',self.tick)])
 
     def tick(self):
-        if not self.isVisible():
-            return
-        if self.page.currentIndex()==1:
-            self.refresh_states()
-        if 'metrics' in self.loading:
-            return
+        if not self.isVisible() or 'metrics' in self.loading:return
+        if self.page.currentIndex()==1:self.refresh_states()
         self.loading.add('metrics')
-        def failed(err):
-            self.loading.discard('metrics')
-            self.summary.setText('Unavailable')
-            self.summary.setToolTip(err)
-        def show(m):
-            self.loading.discard('metrics')
-            self.metrics=m
-            batt, secs = m.get('battery'),m.get('seconds')
-            battery = f'{batt:.0f}% battery' if batt is not None else 'Battery unavailable'
-            duration = f'{int(secs)//3600}h {int(secs)%3600//60:02d}m remaining' if secs else m.get('status','')
-            self.summary.setText(battery)
-            self.summary.setToolTip(battery+'  '+duration)
-            for key, detail in [('CPU',str(m.get('cores','—'))+' threads'),
-                                ('RAM',size_text(m.get('used'))+' of '+size_text(m.get('total'))),
-                                ('GPU',m.get('gpuName') or 'GPU')]:
-                self.graphs[key].sample(m.get(key.lower()), detail)
-            details = [battery+'   '+duration, 'Profile   '+(m.get('profile') or 'Unavailable'),
-                       'CPU temperature   '+str(m.get('temp','—'))+' °C', 'Draw   '+str(m.get('watts','—'))+' W']
-            if self.power.toPlainText()!='\n'.join(details):
-                self.power.setPlainText('\n'.join(details))
-            if self.page.currentIndex()==1:
-                self.draw_apps()
-        self.rpc('metrics',{},show,failed)
+        self.rpc('metrics',{},self.readings,lambda err:self.readings({},err))
+
+    def readings(self,m,error=''):
+        self.loading.discard('metrics')
+        self.metrics=m
+        stamp=sample_stamp(m)
+        for graph in self.graphs.values():graph.sample(m,stamp,error)
+        self.redraw()
+        batt, secs=m.get('battery'),m.get('seconds')
+        battery=f'{batt:.0f}% battery' if batt is not None else 'Battery unavailable'
+        duration=f'{int(secs)//3600}h {int(secs)%3600//60:02d}m remaining' if secs else m.get('status','')
+        self.summary.setText(battery if not error else 'Unavailable')
+        self.summary.setToolTip(error or (battery+'  '+duration))
+        details=[battery+'   '+duration,'Profile   '+(m.get('profile') or 'Unavailable')]
+        for name,key,unit in [('CPU temperature','temp','°C'),('Draw','watts',' W'),
+                              ('Battery health','health','%'),('Charge cycles','cycles','')]:
+            val=m.get(key)
+            if val is not None:details.append(f'{name}   {val:g}{unit}')
+        text=error or '\n'.join(details)
+        if self.power.toPlainText()!=text:self.power.setPlainText(text)
+        if self.page.currentIndex()==1:self.draw_apps()
 
     def refresh_states(self):
         if 'states' in self.loading:
