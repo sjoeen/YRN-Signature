@@ -43,3 +43,5 @@ The dark preference is advertised through KDE, GTK and the desktop portal. Apps 
 ## Firefox, Spotify and ChatGPT
 
 [Client themes and recovery](clients.md) covers the per-app palette, Glass buttons, launchers and restoration steps. Restore these first if rolling back the entire desktop.
+
+[Workspace settings, silent volume and brightness indicators, and Spotify tempo](workspace-controls.md)

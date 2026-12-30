@@ -4,7 +4,7 @@ Use these integrations with the [Orbit palette and Glass window controls](appear
 
 | App | How the theme works | Scope |
 | --- | --- | --- |
-| Firefox Snap | Two browser preferences enable local stylesheets and the KWin title bar. | Tabs, toolbars, the address field, panels and built-in home and new-tab pages. Sites keep their own styles. |
+| Firefox Snap | Three browser preferences enable local stylesheets, request a dark website theme and select the KWin title bar. | Tabs, toolbars, the address field, panels and built-in home and new-tab pages. The web version of ChatGPT uses scoped Orbit colors. Other websites may override dark mode. |
 | Spotify Flatpak | The menu entry and the Spotify widget start a private copy of the installed app with color declarations appended to three stylesheets. | Main interface, mini-player and login styles. Album art, artist colors and brand marks can still differ. Running Flatpak directly uses the vendor launcher. |
 | ChatGPT desktop | Four dark-theme fields set the surface, text, accent and accent source. A small user service draws circular, input-transparent faces on the existing controls. | The main XWayland window of the packaged Linux client. The client retains input, shortcuts and close confirmation. Pop-outs, full-screen windows and dialogs keep their own controls. |
 

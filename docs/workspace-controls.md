@@ -1,0 +1,40 @@
+# Workspace controls and application colors
+
+The desktop includes local pages for the 34 settings topics. The **Open in system settings** section is for advanced changes such as editing VPN profiles or pairing a new device. These open the named system module only when selected. Screen locking, sign-in, permission questions and controls inside websites remain with their owners.
+
+## Volume and display
+
+The level indicator is a per-user Qt Wayland overlay. It follows changes to the default output volume, mute status and the laptop's internal display. It also shows microphone mute state without accessing microphone audio. The window takes no keyboard or mouse input. KDE feedback sound and duplicate volume and mute indicators are disabled while the replacement is installed. Apply the base Orbit appearance and quiet display bindings before the following steps.
+
+```sh
+/usr/bin/python3 -B tools/Levels/manage.py apply
+/usr/bin/python3 -B tools/Levels/alerts.py apply
+/usr/bin/python3 -B tools/Levels/gtk/install.py apply
+```
+
+The notification frame uses a local Plasma dialog asset. Notification actions and expiry stay with the original sender and Plasma. The GTK additions are delimited in the existing user stylesheets and preserve the existing imports.
+
+## Spotify tempo
+
+The Spotify widget prefers a saved manual value, then track metadata. If neither is available, the visible widget can estimate tempo from 12 seconds of audio from the Spotify Flatpak. It requires one active identified playback stream, uses a specific PipeWire serial and disables fallback and reconnection. It stores no audio files. Pausing, hiding the widget or changing tracks cancels the job. Duplicate tiles share work. Estimates are held in memory.
+
+The badge displays **≈** for estimates. Rhythmically ambiguous music may appear at half or double speed. Click the badge or **This laptop** to enter a BPM value or tap at least four times. **Reset** returns to automatic selection. Switch off **Estimate BPM** under Spotify widget settings to disable analysis. The animation advances one turn per 64 beats when tempo is available. Audio playback speed and equalization stay unchanged.
+
+## Client coverage
+
+See [Firefox, Spotify and ChatGPT](clients.md), the [GTK notes](../tools/Levels/gtk/README.md) and [Flatpak notes](../tools/Levels/packages/README.md). Native frames and colors take effect as applications load their settings. The ChatGPT desktop app can keep its old colors until fully quit. Opening another chat in the running app does not restart its renderer.
+
+## Recovery
+
+For an individual change use the matching command below. The settings and application files use independent restoration records. Save your work and close Firefox normally before restoring its profile.
+
+```sh
+/usr/bin/python3 -B tools/Levels/manage.py restore
+/usr/bin/python3 -B tools/Levels/alerts.py restore
+/usr/bin/python3 -B tools/Levels/gtk/install.py remove
+/usr/bin/python3 -B tools/Levels/packages/packages.py restore
+/usr/bin/python3 -B tools/Clients/firefox/firefox_theme.py restore
+/usr/bin/python3 -B tools/Clients/clients.py restore
+```
+
+The desktop installer checks for active processes before a restart. A terminal session should exit normally first. Installing files while a session is running does not reload Python modules already in memory. The workspace autostart entry loads the current directory at the next sign-in.
