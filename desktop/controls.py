@@ -3,15 +3,31 @@ import ctypes
 import time
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QSize, QRect, QRectF, QTimer, QDateTime, QLocale, QPoint
-from PyQt6.QtGui import QAction, QKeySequence, QPainter, QColor, QPen, QIcon, QPixmap, QImage, QCursor
+from PyQt6.QtGui import QAction, QKeySequence, QPainter, QColor, QPen, QIcon, QPixmap, QImage, QCursor, QRegion, QPainterPath
 from PyQt6.QtWidgets import (QApplication, QAbstractButton, QFrame, QLabel, QVBoxLayout, QWidget,
     QHBoxLayout, QSlider, QMenu, QLineEdit, QSizePolicy, QScrollArea, QListWidget, QListWidgetItem,
     QGraphicsOpacityEffect, QGridLayout)
 from common import simple, label, row, tool, animate, clear, Key, MOD
 
 CENTER_STYLE = """
-QFrame#controlCard {background:#211c30; border:1px solid #64557e; border-radius:20px}
-QFrame#surface {background:#2c253e; border:1px solid #403552; border-radius:14px}
+QFrame#controlCard,QFrame#energy {background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(73,56,98,245),stop:1 rgba(34,26,53,248));border:1px solid #817194;border-radius:26px}
+QLabel#energyTitle {font-size:23px;font-weight:600}
+QFrame#energy QPushButton#cancel {background:#f3dfff;color:#251b33;border-radius:18px;min-height:22px}
+QFrame#energy QPushButton#cancel:focus {border:2px solid #bb8eef}
+QFrame#energy QPushButton#cancel:hover {background:white}
+QFrame#energy QToolButton {border-radius:26px;background:rgba(236,215,255,35);padding:0}
+QFrame#energy QToolButton:hover {background:#775c99}
+QFrame#energy QToolButton:focus {border:1px solid #efdfff}
+QFrame#energy QToolButton#stop:hover {background:#8a426b}
+QFrame#energy QPushButton#sub {font-size:13px}
+QScrollArea>QWidget {background:transparent}
+QSlider::groove:horizontal {height:20px;background:#574766;border-radius:10px}
+QSlider::sub-page:horizontal {background:#f0dafe;border-radius:10px}
+QSlider::handle:horizontal {background:#513466;border:2px solid #f0dafe;width:5px;margin:1px 0;border-radius:4px}
+QSlider:focus::groove:horizontal {border:1px solid #d4bfff}
+QSlider::groove:horizontal:disabled {background:#493c59}
+QSlider::sub-page:horizontal:disabled {background:#807688}
+QFrame#surface {background:rgba(23,15,41,132); border:1px solid #403552; border-radius:14px}
 QPushButton {background:#312942; border:1px solid #463b5b; border-radius:11px; padding:8px 10px}
 QPushButton:hover {background:#45385d; border-color:#796992}
 QPushButton:checked {background:#584574; border-color:#a98ed4}
@@ -20,7 +36,9 @@ QPushButton#tab {background:transparent;border:none;border-radius:9px;color:#beb
 QPushButton#tab:checked {background:#56446f; color:#f6efff;font-weight:600}
 QPushButton#tab:hover {background:#44385b}
 QPushButton#tab:focus {border:1px solid #cab5ef}
-QPushButton#radio {text-align:left;padding:11px 14px;font-weight:600}
+QPushButton#radio {text-align:center;padding:9px 4px;font-size:14px;border-radius:18px;min-height:43px;background:rgba(219,196,247,40);border:1px solid transparent}
+QPushButton#radio:checked {background:#674b91}
+QPushButton#radio:focus,QPushButton#radio:hover {border-color:#deccff}
 QPushButton#item:checked:disabled {color:#eee3ff}
 QPushButton#item {text-align:left;padding:9px 12px}
 QPushButton#sub {background:transparent;border:none;color:#ddc5ff;font-size:12px;padding:5px}
@@ -192,8 +210,12 @@ class ControlCenter(QWidget):
         self.errorTimer.timeout.connect(self.error.hide)
         footer=row(outer,button('Lock',lambda:self.run('lock',leave=True),self.api.icon('lock')),
             button('Sleep',self.sleep,self.api.icon('sleep')),
-            button('Power',lambda:self.run('power',leave=True),self.api.icon('power'),'danger','Log out, restart or shut down…'))
+            button('Power',self.show_power,self.api.icon('power'),'danger','Log out, restart or shut down…'))
         for i in range(3):footer.setStretch(i,1)
+        self.energy=QFrame(self);self.energy.setObjectName('energy');self.energy.hide()
+        self.energy_box=QVBoxLayout(self.energy)
+        self.energy_box.setContentsMargins(19,15,19,16)
+        self.energy_box.setSpacing(10)
         self.poll=QTimer(self);self.poll.timeout.connect(self.refresh)
         self.tick=QTimer(self);self.tick.timeout.connect(self.clock)
         QApplication.instance().focusChanged.connect(self.keep_focus_visible)
@@ -212,7 +234,7 @@ class ControlCenter(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose,False)
         self.resize(self.host.screen().size())
-        attach(self,layer=2,keyboard=1)
+        attach(self,layer=2,keyboard=2)
         self.shell=True
 
     def toggle(self,name='Controls'):
@@ -228,15 +250,49 @@ class ControlCenter(QWidget):
             self.raise_()
         self.clock()
         self.error.hide()
-        self.show()
+        self.energy.hide();self.card.show()
         self.place()
+        self.show()
         self.tick.start(2000)
         self.select(name)
         self.poll.start(4200)
-        if self.host.motion:
-            target=self.card.pos()
-            animate(self.card,b'pos',target-QPoint(20,-6),target,195)
 
+    def show_power(self,action=None):
+        if not self.isVisible():self.return_focus=QApplication.focusWidget()
+        if not self.shell:
+            self.setGeometry(self.host.rect());self.raise_()
+        self.poll.stop();self.tick.stop();self.rev+=1;self.page=''
+        self.card.hide();clear(self.body)
+        box=self.energy_box;clear(box)
+        self.energy.show();self.place();self.show()
+        row(box,one('Power','group'),None,one('Alt + F4'))
+        options={'suspend':('Sleep','sleep'),'restart':('Restart','restart'),
+                 'shutdown':('Shut down','power'),'logout':('Log out','lock')}
+        question=options[action][0]+' now?' if action else 'Power options'
+        title=one(question,'energyTitle');title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        box.addWidget(title)
+        cancel=button('Cancel',self.dismiss,kind='cancel')
+        if action:
+            message=label('You can resume your session later.' if action=='suspend' else
+                          'Save your work before closing all apps.')
+            message.setAlignment(Qt.AlignmentFlag.AlignCenter);box.addWidget(message)
+            submit=button(options[action][0],lambda:self.run(action,'confirmed',leave=True),kind='danger')
+            row(box,cancel,submit)
+        else:
+            choices=QHBoxLayout();box.addLayout(choices,1)
+            for code,(name,icon) in list(options.items())[:3]:
+                col=QVBoxLayout();choices.addLayout(col,1)
+                pick=tool(self.api,icon,name,lambda k=code:self.show_power(k))
+                pick.setFixedSize(54,54);pick.setIconSize(QSize(24,24))
+                pick.setObjectName('stop' if code=='shutdown' else 'option')
+                pick.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                col.addWidget(pick,0,Qt.AlignmentFlag.AlignCenter)
+                caption=one(name,'group')
+                if code=='shutdown':caption.setStyleSheet('color:#ffc8de')
+                col.addWidget(caption,0,Qt.AlignmentFlag.AlignCenter)
+            box.addWidget(button('Log out',lambda:self.show_power('logout'),kind='sub'))
+            box.addWidget(cancel)
+        cancel.setFocus()
     def clock(self):
         now=QDateTime.currentDateTime()
         self.time.setText(now.toString('HH:mm'))
@@ -251,16 +307,24 @@ class ControlCenter(QWidget):
         h=min(686,self.height()-2*margin)
         changed=w!=self.card.width()
         self.card.setGeometry(x,self.height()-h-margin,w,h)
+        ew=min(364,self.width()-2*margin);eh=min(304,self.height()-2*margin)
+        self.energy.setGeometry((self.width()-ew)//2,(self.height()-eh)//2,ew,eh)
+        # Restrict both child hit testing and the Wayland surface input region.
+        # Outside clicks go directly to the window underneath, even at the corners.
+        region=QPainterPath()
+        region.addRoundedRect(QRectF((self.card if self.energy.isHidden() else self.energy).geometry()),26,26)
+        self.setMask(QRegion(region.toFillPolygon().toPolygon()))
         if changed and self.page=='Apps':self.arrange_app_controls()
 
     def resizeEvent(self,event):
         if hasattr(self,'card'):self.place()
 
-    def paintEvent(self,event):
-        QPainter(self).fillRect(self.rect(),QColor(11,7,22,88))
-
     def mousePressEvent(self,event):
-        if not self.card.geometry().contains(event.position().toPoint()):self.dismiss()
+        # Never dismiss on outside clicks in ordinary use. The input region skips
+        # this surface. Cancel any pending confirmation on a stray outside press.
+        if not self.page and not self.mask().contains(event.position().toPoint()):
+            self.dismiss()
+        else:super().mousePressEvent(event)
 
     def keyPressEvent(self,event):
         if event.key()==Key.Key_Escape:self.dismiss()
@@ -279,7 +343,7 @@ class ControlCenter(QWidget):
         self.data={}
         self.host.indicator.refresh()
         old=getattr(self,'return_focus',None)
-        if old is not None and not sip.isdeleted(old) and old.isVisible():old.setFocus()
+        if (not QApplication.focusWidget() or QApplication.focusWidget() is old or self.isAncestorOf(QApplication.focusWidget())) and old is not None and not sip.isdeleted(old) and old.isVisible():old.setFocus()
         self.return_focus=None
 
     def closeEvent(self,event):
@@ -383,10 +447,22 @@ class ControlCenter(QWidget):
             b.setIconSize(QSize(23,23));b.setCheckable(True);b.setEnabled(False)
             b.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
             self.radios[key]=b;bar.addWidget(b,1)
+        self.microphone=button('Mic',lambda:self.run('mic'),self.api.icon('mic'),'radio')
+        self.microphone.setEnabled(False);self.microphone.setCheckable(True)
+        self.night=button('Red light',None,self.api.icon('sleep'),'radio')
+        self.night.setEnabled(False);self.night.setCheckable(True)
+        for tile in (self.night,self.microphone):
+            tile.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+            tile.setIconSize(QSize(23,23))
+        pair=row(self.box,self.night,self.microphone)
+        pair.setStretch(0,1);pair.setStretch(1,1)
+        from night_control import bind_tile
+        bind_tile(self.api,self.night)
         block=card(self.box)
+        row(block,one('Speakers','group'),None,button('Output  ›',lambda:self.select('Devices'),kind='sub'))
         self.sliders={}
-        for key,title,icon,fn in [('light','Brightness','sun',lambda:self.settings('Display')),
-                                   ('volume','Volume','sound',lambda:self.run('mute'))]:
+        for key,title,icon,fn in [('volume','Volume','sound',lambda:self.run('mute')),
+                                   ('light','Brightness','sun',lambda:self.settings('Display'))]:
             mark=tool(self.api,icon,'Display settings' if key=='light' else 'Mute or unmute',fn)
             mark.setIconSize(QSize(19,19))
             if key=='volume':mark.setEnabled(False)
@@ -404,13 +480,9 @@ class ControlCenter(QWidget):
             bar.valueChanged.connect(change)
             bar.sliderReleased.connect(lambda t=delay:t.start(0) if t.isActive() else None)
             self.sliders[key]=(bar,val,mark,delay)
-        self.microphone=button('Mic',lambda:self.run('mic'),self.api.icon('mic'))
-        self.microphone.setEnabled(False)
-        self.microphone.setCheckable(True)
         self.profiles=button('Power mode',self.profile_menu,self.api.icon('battery'))
         self.profiles.setEnabled(False)
-        bar=row(self.box,self.microphone,self.profiles)
-        bar.setStretch(0,1);bar.setStretch(1,1)
+        row(self.box,one('Power mode','group'),None,self.profiles)
         self.music=card(self.box)
         self.track=one('','group');self.artist=one('')
         self.transport={}
@@ -459,6 +531,7 @@ class ControlCenter(QWidget):
         menu.exec(QCursor.pos());menu.deleteLater()
 
     def update_controls(self,d):
+        if hasattr(self.api,'night_control'):self.api.night_control.refresh()
         for key,b in self.radios.items():
             data=d.get(key);enabled=False;detail='Unavailable'
             b.setEnabled(bool(data))

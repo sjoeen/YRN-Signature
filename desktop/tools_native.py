@@ -532,6 +532,30 @@ class Library(Tool):
 class Terminal(Library):
     def __init__(self, name, api):
         super().__init__(name, api)
+        from terminal_native import TerminalSession
+        # Keep the whole command library as a separate page. Its copy and edit
+        # actions deliberately have no route to the terminal's input stream.
+        self.library = QWidget()
+        self.library.setLayout(self.root)
+        self.root = QVBoxLayout(self)
+        self.root.setContentsMargins(11, 3, 11, 12)
+        self.root.setSpacing(3)
+        self.actions = button('•••', self.shell_menu, 'Terminal actions and saved commands', 30)
+        self.actions.setStyleSheet(
+            'QPushButton{background:rgba(235,222,249,28);border:none;border-radius:14px;'
+            'color:#f4defe;font-size:11px;padding:0;}'
+            'QPushButton:hover,QPushButton:focus{background:#7554aa;border:1px solid #f4defe;}')
+        self.root.addWidget(self.actions, 0, ALIGN.AlignRight)
+        self.pages = QStackedWidget()
+        self.pages.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.pages.addWidget(self.library)
+        self.root.addWidget(self.pages, 1)
+        self.session = TerminalSession(self.pages)
+        self.session.closed.connect(self.shell_ended)
+        self.back = button('Shell', self.open_shell, 'Return to the shell', 55)
+        self.library.layout().itemAt(0).layout().insertWidget(0, self.back)
+        self.back.setVisible(self.session.available())
+        self.first_show = True
         self.empty = 'Add a command from the menu'
         self.info = 'Copy only  ·  Double-click to edit'
         defaults = [('Disk space','df -h','System'), ('Memory usage','free -h','System'),
@@ -542,6 +566,70 @@ class Terminal(Library):
         self.group = 'All'
         self.api.changed.connect(self.library_changed)
         self.draw()
+
+    def mount_header(self, header):
+        # Leave the entire body available for the PTY, including on small tiles.
+        self.root.removeWidget(self.actions)
+        bar = header.layout()
+        bar.insertWidget(max(0, bar.count() - 2), self.actions)
+        header.container.setStyleSheet(
+            'QFrame#tile{border:1px solid rgba(242,222,255,77);border-radius:23px;'
+            'background:qlineargradient(x1:0,y1:0,x2:1,y2:1,'
+            'stop:0 rgba(86,65,111,186),stop:1 rgba(36,28,57,216));}')
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.first_show:
+            self.first_show = False
+            if self.session.available():
+                self.open_shell()
+
+    def open_shell(self):
+        if not self.session.running:
+            try:
+                view = self.session.open()
+            except RuntimeError as exc:
+                self.info = 'Shell unavailable  ·  Copy only'
+                self.selection()
+                self.api.toast(str(exc))
+                return
+            self.pages.addWidget(view)
+            self.info = 'Copy only  ·  Double-click to edit'
+            self.back.setToolTip('Return to the shell')
+            self.back.setAccessibleName('Return to the shell')
+            self.selection()
+        self.pages.setCurrentWidget(self.session.view)
+        self.setFocusProxy(self.session.view)
+        self.session.focus()
+
+    def shell_ended(self):
+        self.info = 'Shell closed  ·  Copy only'
+        self.selection()
+        self.back.setToolTip('Start a new shell')
+        self.back.setAccessibleName('Start a new shell')
+        self.show_commands(focus=False)
+
+    def show_commands(self, focus=True):
+        self.pages.setCurrentWidget(self.library)
+        self.setFocusProxy(self.search)
+        if focus:
+            self.search.setFocus()
+
+    def external(self):
+        if self.session.available():
+            self.rpc('app', dict(name='Terminal', action='start'))
+
+    def shell_menu(self):
+        choices = []
+        if self.pages.currentWidget() is self.library:
+            choices.append(('Return to shell' if self.session.running else 'Start shell',
+                            self.open_shell if self.session.available() else None))
+        else:
+            choices.extend([('Copy selection', self.session.copy),
+                            ('Paste from clipboard', self.session.paste),
+                            ('', None), ('Saved commands', self.show_commands)])
+        menu_at(self.actions, choices + [('New command', lambda: self.edit(True)),
+                                        ('Open external terminal', self.external if self.session.available() else None)])
 
     def library_changed(self,key):
         if key==self.prefix+'commands':
@@ -561,7 +649,7 @@ class Terminal(Library):
             self.draw()
         menu_at(self.more, [('New command', lambda: self.edit(True)),
                             ('Edit selected', self.edit if self.selected() else None),
-                            ('Open terminal', lambda: self.rpc('app', dict(name='Terminal', action='start'))),
+                            ('Open external terminal', self.external if self.session.available() else None),
                             ('', None)] + [('Show '+g, lambda x=g: category(x)) for g in ('All','Files','System','Git','Python','Custom')])
 
     def edit(self, new=False):

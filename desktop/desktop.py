@@ -112,13 +112,13 @@ class Header(QWidget):
         self.actions=Capsule(host.api,actions)
         bar.addWidget(self.actions)
     def resizeEvent(self,e):
-        w=self.width()
-        self.caption.setVisible(w>=225)
+        w=self.width()-(32 if not self.dialog and kind(self.name)=='Terminal' else 0)
+        self.caption.setVisible(w>=max(225,190+self.caption.fontMetrics().horizontalAdvance(self.caption.text())))
         self.emblem.setVisible(w>=185)
         if self.dupe:self.dupe.setVisible(w>=158)
         self.layout().setContentsMargins(2 if w<158 else 11,1,2 if w<158 else 6,1)
         for button in self.actions.findChildren(QToolButton):
-            width=trim((w-16)//3,18,32)
+            width=trim((w-16)//3,18,28)
             if button.width()!=width:button.setFixedWidth(width)
         super().resizeEvent(e)
     def zoom(self):
@@ -241,6 +241,7 @@ class Tile(QFrame):
             import personal,media_native,tools_native
             module=personal if name in ['Browser','Notes','Calendar','Tasks'] else media_native if name in ('Spotify','J.A.R.V.I.S') else tools_native
             self.body=module.create(name,h.api)
+            if name=='Terminal' and hasattr(self.body,'mount_header'):self.body.mount_header(self.head)
         self.body.setMinimumSize(0,0);lay.addWidget(self.body,1)
         self.grips=[Grip(self,h,k) for k in ('l','r','t','b','rb')]
     def resizeEvent(self,e):self.edges()
@@ -312,7 +313,19 @@ class Desktop(Workspace,Panels,QWidget):
         if e.type()==QEvent.Type.KeyPress and QApplication.activeModalWidget() is None and QApplication.activePopupWidget() is None:
             m=e.modifiers();k=e.key()
             focused=QApplication.focusWidget()
-            active=self.center if self.center.isVisible() else self.panel
+            in_center=self.center.isVisible() and any(isinstance(w,QWidget) and
+                      (self.center is w or self.center.isAncestorOf(w)) for w in (focused,obj))
+            if k==Key.Key_F4 and m==MOD.AltModifier and isinstance(obj,QWidget) and obj.window() in (self,self.center):
+                if not e.isAutoRepeat():
+                    if in_center:self.center.dismiss()
+                    else:self.center.show_power()
+                return True
+            if focused and (focused.inherits('Konsole::TerminalDisplay') or focused.property('nativeTerminal')):
+                if k in (Key.Key_Tab,Key.Key_Backtab) and m & MOD.ControlModifier:
+                    self.cycle_widgets(-1 if k==Key.Key_Backtab or m&MOD.ShiftModifier else 1)
+                    return True
+                if not (k==Key.Key_Space and m==MOD.MetaModifier):return False
+            active=self.center if in_center else self.panel
             if active and k in (Key.Key_Tab,Key.Key_Backtab) and m in (MOD.NoModifier,MOD.ShiftModifier):
                 backwards=k==Key.Key_Backtab or bool(m&MOD.ShiftModifier)
                 start=focused if focused and active.isAncestorOf(focused) else active
@@ -329,7 +342,7 @@ class Desktop(Workspace,Panels,QWidget):
                     or (focused and isinstance(focused.parentWidget(),QKeySequenceEdit))):
                 if k==Key.Key_Escape and self.panel:self.close_panel();return True
                 return False
-            if self.center.isVisible():
+            if in_center:
                 if k==Key.Key_Escape:self.center.dismiss();return True
                 return False
             if k==Key.Key_Space and m==MOD.MetaModifier:self.center.toggle();return True
@@ -580,6 +593,20 @@ class Desktop(Workspace,Panels,QWidget):
     def hide_tiles(self):
         self.close_panel();self.clean=not self.clean;self.arrange(True)
     def closeEvent(self,e):
+        # KWin sends a close request to the focused desktop layer on Alt+F4.
+        # Let real application windows keep their normal close and save prompts.
+        if (hasattr(self,'_layer') and self.isVisible() and not QApplication.closingDown()
+                and not QApplication.instance().isSavingSession() and not sip.isdeleted(self.center)):
+            e.ignore()
+            # The compositor retires this particular layer-surface on close.
+            # Re-map with a fresh role so subsequent requests still arrive.
+            def remap():
+                self.hide()
+                self.show()
+            QTimer.singleShot(0,remap)
+            if self.center.isVisible():self.center.dismiss()
+            else:self.center.show_power()
+            return
         if not sip.isdeleted(self.center) and self.center.isVisible():self.center.dismiss()
         if getattr(self,'relay',None):self.relay.terminate()
         for key in self.linked:self.tiles[key].body.release()

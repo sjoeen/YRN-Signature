@@ -6,31 +6,25 @@ class Capsule(QFrame):
         super().__init__()
         self.setObjectName('capsule')
         self.setStyleSheet("""
-          QFrame#capsule {background:#392f4e;border:1px solid #48395e;border-radius:14px}
-          QFrame#seam {background:#584869}
-          QFrame#capsule QToolButton {background:transparent;padding:0;border:1px solid transparent;border-radius:11px}
+          QFrame#capsule {background:transparent;border:none}
+          QFrame#capsule QToolButton {background:rgba(231,209,255,32);padding:0;border:1px solid transparent;border-radius:14px}
           QFrame#capsule QToolButton:hover {background:#594873}
+          QFrame#capsule QToolButton#close {background:rgba(242,178,222,52)}
           QFrame#capsule QToolButton#close:hover {background:#8d395e}
           QFrame#capsule QToolButton:focus {border-color:#d9c3ff}
           QFrame#capsule QToolButton:pressed {background:#735890}
         """)
         box=QHBoxLayout(self)
-        box.setContentsMargins(2,1,2,1)
-        box.setSpacing(1)
-        for i,(name,tip,fn) in enumerate(actions):
-            if i:
-                seam=QFrame()
-                seam.setObjectName('seam')
-                seam.setFixedSize(1,15)
-                seam.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-                box.addWidget(seam)
+        box.setContentsMargins(1,0,1,0)
+        box.setSpacing(4)
+        for name,tip,fn in actions:
             b=tool(api,name,tip,fn)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.setFixedSize(32,25)
+            b.setFixedSize(28,28)
             b.setIconSize(QSize(16,16))
             b.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             box.addWidget(b)
-        self.setFixedHeight(29)
+        self.setFixedHeight(28)
         self.setSizePolicy(QSizePolicy.Policy.Fixed,QSizePolicy.Policy.Fixed)
 
     def mousePressEvent(self,e):

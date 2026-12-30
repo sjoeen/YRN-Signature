@@ -125,3 +125,29 @@ class NightBinding(QObject):
         self.switch.setAccessibleDescription(note)
         self.switch.setToolTip(note)
         self.slider.setToolTip(f'{6500-self.slider.value()*75} K')
+
+
+class NightTile(QObject):
+    """Use the same queue and live readback as the Settings intensity slider."""
+    def __init__(self, api, button):
+        super().__init__(button)
+        self.button=button
+        if not hasattr(api,'night_control'):api.night_control=NightControl(api)
+        self.controller=api.night_control
+        self.controller.updated.connect(self.display)
+        self.button.toggled.connect(self.controller.toggle)
+        self.display()
+        self.controller.refresh()
+
+    def display(self):
+        c=self.controller
+        self.button.setEnabled(bool(c.state.get('available')))
+        with QSignalBlocker(self.button):self.button.setChecked(c.enabled)
+        self.button.setToolTip('Adjust intensity in Settings → Red light' if self.button.isEnabled()
+                               else 'Night Light unavailable')
+
+
+def bind_tile(api, button):
+    if not backend.DEV and os.getenv('ION_LIVE')=='1':
+        button.binding=NightTile(api,button)
+    else:button.setToolTip('Available on the live desktop.')

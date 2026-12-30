@@ -335,6 +335,9 @@ def act(action,value=None):
             return method(bus,'org.freedesktop.ScreenSaver','/ScreenSaver','org.freedesktop.ScreenSaver','Lock')
         if action=='suspend':
             return method(bus,'org.freedesktop.login1','/org/freedesktop/login1','org.freedesktop.login1.Manager','Suspend',dbus.Boolean(True))
+        if action in ('restart','shutdown','logout') and value=='confirmed':
+            command_name={'restart':'logoutAndReboot','shutdown':'logoutAndShutdown','logout':'logout'}[action]
+            return method(bus,'org.kde.Shutdown','/Shutdown','org.kde.Shutdown',command_name)
         if action=='power':
             return method(bus,'org.kde.LogoutPrompt','/LogoutPrompt','org.kde.LogoutPrompt','promptAll')
         if action=='menu':
