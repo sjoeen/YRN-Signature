@@ -39,3 +39,7 @@ qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.isScriptLoaded ion-workspa
 Expect an active verified swipe script, quiet volume indicators, four managed brightness bindings and a final true result. To revert these three native integrations, run the tools in reverse order with `restore` and restart the workspace. The full rollback script also undoes older panel, screenshot, pointer and scrolling changes.
 
 The dark preference is advertised through KDE, GTK and the desktop portal. Apps that draw their own title bars and web content can choose different colors and controls. Native OS indicators for microphone and speaker mute remain available. Nothing here changes audio processing, disk partitions or boot configuration.
+
+## Firefox, Spotify and ChatGPT
+
+[Client themes and recovery](clients.md) covers the per-app palette, Glass buttons, launchers and restoration steps. Restore these first if rolling back the entire desktop.
