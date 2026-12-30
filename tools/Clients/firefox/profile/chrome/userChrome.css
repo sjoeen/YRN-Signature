@@ -1,0 +1,50 @@
+/* YRN Signature · Orbit. Keep all Firefox security, privacy and recording icons. */
+@media not (forced-colors: active) {
+  :root {
+    color-scheme: dark !important;
+    --toolbox-background-color: #211c30 !important;
+    --toolbox-background-color-inactive: #211c30 !important;
+    --toolbox-text-color: #f5efff !important;
+    --toolbox-text-color-inactive: #c5b8d9 !important;
+    --toolbar-background-color: #211c30 !important;
+    --toolbar-text-color: #f5efff !important;
+    --toolbar-field-background-color: #171521 !important;
+    --toolbar-field-background-color-focus: #171521 !important;
+    --toolbar-field-border-color: #59496e !important;
+    --toolbar-field-text-color: #f5efff !important;
+    --toolbar-field-text-color-focus: #f5efff !important;
+    --toolbarbutton-background-color-hover: #45365c !important;
+    --toolbarbutton-background-color-active: #624b85 !important;
+    --tab-background-color-hover: #382e4d !important;
+    --tab-background-color-selected: #5b437d !important;
+    --tab-border-color-selected: #80659f !important;
+    --tab-text-color: #dacde9 !important;
+    --tab-text-color-selected: #fff8ff !important;
+    --tab-close-button-background-color-hover: #815275 !important;
+    --tab-selected-color-scheme: dark !important;
+    --toolbar-color-scheme: dark !important;
+    --panel-background-color: #211c30 !important;
+    --panel-border-color: #604e78 !important;
+    --panel-text-color: #f5efff !important;
+    --focus-outline-color: #d4bfff !important;
+    --urlbar-background-border-radius: 13px !important;
+    --urlbar-background-border-focused: 1px solid #d4bfff !important;
+    --urlbar-background-border-open: 1px solid #80659f !important;
+  }
+  #navigator-toolbox, #nav-bar, #PersonalToolbar, #TabsToolbar, #sidebar-box, #sidebar-header {
+    background-color: #211c30 !important;
+    color: #f5efff !important;
+  }
+  #personal-toolbar-empty-description .text-link { color: #d4bfff !important; }
+  #urlbar-input::placeholder { color: #c5b8d9 !important; opacity: 1 !important; }
+  #navigator-toolbox { border-bottom-color: #493a60 !important; }
+  #urlbar-background, #searchbar { background-color: #171521 !important; }
+  #urlbar-input, #searchbar { color: #f5efff !important; }
+  .tab-background { border-radius: 13px !important; }
+  .tab-close-button { border-radius: 50% !important; }
+  #tabbrowser-tabpanels { background-color: #171521 !important; }
+  .urlbarView-row[selected] .urlbarView-row-inner {
+    background-color: #493662 !important;
+    color: #fff8ff !important;
+  }
+}

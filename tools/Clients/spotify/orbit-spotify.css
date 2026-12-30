@@ -1,0 +1,43 @@
+/* YRN Orbit • cosmetic color tokens only */
+html, body { background-color: #171521; color-scheme: dark; }
+.encore-dark-theme,
+.encore-dark-theme .encore-base-set,
+.encore-dark-theme .encore-app-frame-set {
+  --background-base: #211c30;
+  --background-highlight: #372d4c;
+  --background-press: #171521;
+  --background-elevated-base: #302740;
+  --background-elevated-highlight: #443658;
+  --background-elevated-press: #271f36;
+  --background-tinted-base: #d4bfff1a;
+  --background-tinted-highlight: #d4bfff26;
+  --background-tinted-press: #d4bfff38;
+  --text-base: #f5efff;
+  --text-subdued: #c5b8d9;
+  --text-bright-accent: #d4bfff;
+  --essential-base: #f5efff;
+  --essential-subdued: #ae9ac6;
+  --essential-bright-accent: #d4bfff;
+  --decorative-base: #f5efff;
+  --decorative-subdued: #463a59;
+}
+.encore-dark-theme .encore-app-frame-set {
+  --background-base: #171521;
+  --background-highlight: #302540;
+  --background-press: #382c4b;
+}
+.encore-dark-theme .encore-bright-accent-set {
+  --background-base: #d4bfff;
+  --background-highlight: #e5d4ff;
+  --background-press: #b395de;
+  --text-base: #211c30;
+  --essential-base: #211c30;
+  --decorative-base: #211c30;
+}
+.encore-dark-theme .encore-muted-accent-set {
+  --background-base: #624b85;
+  --background-highlight: #705394;
+  --background-press: #503870;
+  --text-base: #f5efff;
+  --essential-base: #f5efff;
+}

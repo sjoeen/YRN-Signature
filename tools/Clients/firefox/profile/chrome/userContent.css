@@ -1,0 +1,26 @@
+/* YRN Signature · Orbit. Only built-in home surfaces. Regular web pages stay untouched. */
+@-moz-document url("about:home"), url("about:newtab") {
+  @media not (forced-colors: active) {
+    :root, body {
+      color-scheme: dark !important;
+      --newtab-background-color: #171521 !important;
+      --newtab-background-color-secondary: #211c30 !important;
+      --newtab-background-card: #2b223c !important;
+      --newtab-text-primary-color: #f5efff !important;
+      --newtab-text-secondary-color: #c5b8d9 !important;
+      --newtab-element-hover-color: #48375f !important;
+      --newtab-element-active-color: #624b85 !important;
+      --newtab-primary-action-background: #d4bfff !important;
+      --newtab-primary-element-text-color: #211c30 !important;
+      --newtab-wordmark-color: #f5efff !important;
+      background-color: #171521 !important;
+    }
+    .search-wrapper .search-handoff-button {
+      background-color: #211c30 !important;
+      border: 1px solid #59496e !important;
+      color: #f5efff !important;
+    }
+    .search-wrapper .fake-textbox { color: #c5b8d9 !important; opacity: 1 !important; }
+    .top-site-outer .tile { background-color: #332840 !important; }
+  }
+}
