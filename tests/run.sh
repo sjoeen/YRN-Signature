@@ -9,7 +9,7 @@ trap 'rm -rf -- "$temp"' EXIT
 cd "$temp"
 cp -R "$root/desktop" "$root/tests" .
 mkdir -p work/home work/runtime work/tmp
-for name in system links tabs freehand desktop today focus ui alerts alerts_embed groups keyboard; do
+for name in system links tabs freehand desktop today focus ui alerts alerts_embed groups keyboard metrics; do
     printf '\nRunning %s\n' "$name"
     args=(--test)
     case "$name" in system|links|tabs) args=();; esac

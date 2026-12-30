@@ -1,4 +1,4 @@
-﻿"""Local OS measurements for Pulse. Missing sensors return no reading."""
+"""Local OS measurements for the Performance widget. Missing sensors return no reading."""
 import ctypes
 import os
 import platform
@@ -19,6 +19,8 @@ _aliases = {
     'Steam': ['steam', 'steamwebhelper'],
     'Teams': ['teams', 'ms-teams', 'teams-for-linux'],
     'Browser': ['brave','chrome','chromium','chromium-browser','msedge','firefox','vivaldi','opera','zen','librewolf'],
+    'Terminal': ['konsole','gnome-terminal','gnome-terminal-server','xterm','alacritty','kitty','xfce4-terminal','yakuake'],
+    'Obsidian': ['obsidian'],
     'VS Code': ['code','code-insiders','codium','code-oss'],
 }
 _programs = {x: name for name, aliases in _aliases.items() for x in aliases}
@@ -44,22 +46,97 @@ def _num(path):
     return int(raw) if raw.isdigit() else None
 
 
+def _graphics(out):
+    """Prefer utilization. On Intel, report the actual graphics clock in MHz."""
+    clock = {}
+    for card in sorted(Path('/sys/class/drm').glob('card[0-9]*')):
+        if not card.name[4:].isdigit():
+            continue
+        vendor = _read(card/'device'/'vendor').lower()
+        brand = {'0x8086':'Intel', '0x1002':'AMD', '0x10de':'NVIDIA'}.get(vendor)
+        name = brand + ' graphics' if brand else card.name
+        busy = _num(card/'device'/'gpu_busy_percent')
+        if busy is not None and busy <= 100:
+            out.update(gpu=busy, gpuName=name)
+            return
+        if not clock:
+            for parent, prefix in ((card/'gt'/'gt0','rps_'),(card,'gt_')):
+                speed = _num(parent/(prefix+'act_freq_mhz'))
+                if speed is not None:
+                    clock = dict(gpuName=name, gpuMHz=speed,
+                                 gpuMaxMHz=_num(parent/(prefix+'max_freq_mhz')))
+                    break
+    out.update(clock)
+
+
+def _battery(out):
+    devices = sorted(Path('/sys/class/power_supply').glob('*'))
+    lines = [_num(dev/'online') for dev in devices if _read(dev/'type') in ('Mains','USB','USB_C','USB_PD')]
+    if any(x is not None for x in lines):
+        out['plugged'] = any(lines)
+    for bat in devices:
+        if _read(bat/'type') != 'Battery' or _read(bat/'scope')=='Device' or _num(bat/'present')==0:
+            continue
+        level = _num(bat/'capacity')
+        if level is not None and level <= 100:
+            out['battery'] = level
+        status = out['status'] = _read(bat/'status')
+        cycles = _num(bat/'cycle_count')
+        if cycles is not None:
+            out['cycles'] = cycles
+        for scale in ('energy','charge'):
+            full = _num(bat/(scale+'_full'))
+            design = _num(bat/(scale+'_full_design'))
+            if full and design:
+                out['health'] = round(100*full/design,1)
+                break
+        if status in ('Discharging','Charging'):
+            watts = _num(bat/'power_now')
+            current = _num(bat/'current_now')
+            voltage = _num(bat/'voltage_now')
+            if not watts and current and voltage:
+                watts = current*voltage/1e6
+            if watts:
+                out['watts'] = watts/1e6
+            if status=='Discharging':
+                secs = _num(bat/'time_to_empty_now')
+                energy = _num(bat/'energy_now')
+                charge = _num(bat/'charge_now')
+                if not secs and energy and watts:
+                    secs = energy*3600/watts
+                if not secs and charge and current:
+                    secs = charge*3600/current
+                if secs and secs < 2**31:
+                    out['seconds'] = round(secs)
+        break
+
+
 def _linux(out):
     total = idle = None
     cpu = _read('/proc/stat').split('\n')[0].split()[1:9]
-    if len(cpu) >= 5:
+    if len(cpu)>=5 and all(field.isdigit() for field in cpu):
         ticks = list(map(int, cpu))
         total, idle = sum(ticks), ticks[3]+ticks[4]
     cores = os.cpu_count()
     if cores:
         out['cores'] = cores
+    model = next((line.split(':',1)[1] for line in _read('/proc/cpuinfo').splitlines()
+                  if line.startswith('model name') and ':' in line), '')
+    if model:
+        out['cpuName'] = ' '.join(model.replace('(R)','').replace('(TM)','').split())
+    uptime = _read('/proc/uptime').partition(' ')[0]
+    if uptime.replace('.', '', 1).isdigit():
+        out['uptime'] = int(float(uptime))
     mem = {}
     for l in _read('/proc/meminfo').splitlines():
         field, _, val = l.partition(':')
-        if field in ('MemAvailable','MemTotal'):
-            mem[field] = int(val.strip().split()[0])*1024
-    if mem.get('MemTotal') and mem.get('MemAvailable') is not None:
+        value = val.strip().partition(' ')[0]
+        if field in ('MemAvailable','MemTotal','SwapTotal','SwapFree') and value.isdigit():
+            mem[field] = int(value)*1024
+    if mem.get('MemTotal') and 0 <= mem.get('MemAvailable',-1) <= mem['MemTotal']:
         out.update(total=mem['MemTotal'], used=mem['MemTotal']-mem['MemAvailable'])
+    if mem.get('SwapTotal') and 0 <= mem.get('SwapFree',-1) <= mem['SwapTotal']:
+        out.update(swap=mem['SwapTotal']-mem['SwapFree'],swapTotal=mem['SwapTotal'])
     for path in Path('/sys/class/thermal').glob('thermal_zone*'):
         if _read(path/'type') in ('x86_pkg_temp','cpu-thermal','cpu_thermal','cpu-thermal-zone'):
             temp = _num(path/'temp')
@@ -73,35 +150,8 @@ def _linux(out):
                 if t is not None:
                     out['temp'] = t / 1000
                     break
-    for card in Path('/sys/class/drm').glob('card[0-9]*'):
-        v = _num(card/'device'/'gpu_busy_percent')
-        if v is not None and v <= 100:
-            out['gpu'] = v
-            out['gpuName'] = card.name
-            break
-    for bat in Path('/sys/class/power_supply').glob('*'):
-        if _read(bat/'type') != 'Battery' or _read(bat/'scope')=='Device' or _num(bat/'present')==0:
-            continue
-        out['battery'] = _num(bat/'capacity')
-        out['status'] = _read(bat/'status')
-        if out['status']=='Discharging':
-            secs = _num(bat/'time_to_empty_now')
-            watts = _num(bat/'power_now')
-            current = _num(bat/'current_now')
-            voltage = _num(bat/'voltage_now')
-            energy = _num(bat/'energy_now')
-            charge = _num(bat/'charge_now')
-            if not watts and current and voltage:
-                watts = current*voltage/1e6
-            if watts:
-                out['watts'] = watts / 1e6
-            if not secs and energy and watts:
-                secs = energy*3600/watts
-            if not secs and charge and current:
-                secs = charge*3600/current
-            if secs and secs < 2**31:
-                out['seconds'] = round(secs)
-        break
+    _graphics(out)
+    _battery(out)
     processes = {}
     pages = os.sysconf('SC_PAGE_SIZE')
     for p in Path('/proc').glob('[0-9]*'):
@@ -110,7 +160,12 @@ def _linux(out):
         if not name:
             continue
         row = stat.rsplit(')',1)[-1].split()
-        if len(row)>=22:
+        if len(row)>=22 and all(row[i].isdigit() for i in (11,12,19,21)):
+            try:
+                if p.stat().st_uid != os.getuid():
+                    continue
+            except OSError:
+                continue
             processes[(p.name,row[19])] = name, int(row[11])+int(row[12]), int(row[21])*pages
     return total,idle,processes
 
@@ -200,7 +255,7 @@ def metrics():
     global _previous,_last,_cache,_last_power,_profile
     with _lock:
         now=time.monotonic()
-        if _cache and now-_last<.78:
+        if _cache and 0<=now-_last<.78:
             return dict(_cache)
         out={"platform":platform.system()}
         if os.name=='nt':
@@ -209,7 +264,7 @@ def metrics():
             total,idle,procs=_linux(out)
         else:
             return {}
-        if not _profile or now-_last_power>5:
+        if not _profile or now-_last_power>1:
             _profile=_get_profile()
             _last_power=now
         out.update(_profile)
@@ -227,9 +282,10 @@ def metrics():
             a=apps.setdefault(name,{})
             if mem is not None:
                 a['ram']=a.get('ram',0)+mem
-            if delta>0 and pid in prev:
+            if delta>0 and pid in prev and prev[pid][0]==name:
                 a['cpu']=a.get('cpu',0)+max(0,cpu-prev[pid][1])*100/delta
         out['apps']=apps
+        out['sampleTime']=now
         _previous=(total,idle,procs)
         _cache=out
         _last=now

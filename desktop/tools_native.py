@@ -1024,7 +1024,11 @@ class Performance(Tool):
         entries=[]
         for name,state in self.states.items():
             active=state.get('running')
-            usage=[value for key,value in apps.items() if key.casefold().removesuffix('.exe') in aliases.get(name,[name.lower()])]
+            # Current snapshots use canonical app names. Accept process keys
+            # from older snapshots only when no grouped reading is present.
+            usage=[apps[name]] if name in apps else [
+                value for key,value in apps.items()
+                if key.casefold().removesuffix('.exe') in aliases.get(name,[name.lower()])]
             parts=['Running' if active else 'Idle' if state.get('available') else 'Unavailable']
             if usage:
                 if any('cpu' in v for v in usage):
