@@ -25,6 +25,18 @@ def attach(surface,layer=1,keyboard=2):
     for fn,value in settings:fn(native,value)
     surface._layer=lib
 
+def handle_stop(app,surface):
+    # A service stop must not be mistaken for Alt+F4 on the desktop layer.
+    def stop():
+        if not sip.isdeleted(surface):
+            surface._service_stop=True
+            surface.close()
+        app.exit(0)
+    def schedule(*_):
+        QTimer.singleShot(0,stop)
+    signal.signal(signal.SIGINT,schedule)
+    signal.signal(signal.SIGTERM,schedule)
+
 def main():
     live='--desktop' in sys.argv and '--test' not in sys.argv
     if live:
@@ -85,8 +97,7 @@ def main():
             (state/'reveal').unlink(missing_ok=True);surface.clean=False;surface.arrange();surface.show()
             surface.toast('Workspace is on your desktop. Minimize other apps to see it.')
     timer=QTimer(app);timer.timeout.connect(reveal);timer.start(1200)
-    signal.signal(signal.SIGINT,lambda *a:app.quit())
-    signal.signal(signal.SIGTERM,lambda *a:app.quit())
+    handle_stop(app,surface)
     result=app.exec()
     # Destroy Qt objects and any embedded KParts while the application and
     # Python bindings are still available, including the independent layer.

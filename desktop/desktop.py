@@ -595,7 +595,7 @@ class Desktop(Workspace,Panels,QWidget):
     def closeEvent(self,e):
         # KWin sends a close request to the focused desktop layer on Alt+F4.
         # Let real application windows keep their normal close and save prompts.
-        if (hasattr(self,'_layer') and self.isVisible() and not QApplication.closingDown()
+        if (not getattr(self,'_service_stop',False) and hasattr(self,'_layer') and self.isVisible() and not QApplication.closingDown()
                 and not QApplication.instance().isSavingSession() and not sip.isdeleted(self.center)):
             e.ignore()
             # The compositor retires this particular layer-surface on close.
