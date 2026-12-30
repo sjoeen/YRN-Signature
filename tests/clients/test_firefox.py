@@ -140,3 +140,43 @@ with profile() as x:
     with patch.object(ff,'save',side_effect=abort):refusal(ff.apply,'interrupted')
     assert not ff.BACKUP.exists() and not (x.p/'chrome').exists()
     print('PASS rollback after failure writing final preference file')
+for v in ('0','1','2','3'):
+    with profile() as x:
+        key='layout.css.prefers-color-scheme.content-override'
+        old=x.prefs.read_bytes()+f'user_pref("{key}", {v});\r\n'.encode()
+        x.prefs.write_bytes(old)
+        ff.apply()
+        assert json.loads(ff.BACKUP.read_text())['original'][key]==v
+        launch(x)
+        assert ff.verify()['preferences_saved']
+        ff.restore()
+        assert x.prefs.read_bytes()==f'user_pref("{key}", {v});\nuser_pref("independent", "unchanged");\r\n'.encode()
+with profile() as x:
+    ff.apply()
+    launch(x)
+    x.prefs.write_bytes(x.prefs.read_bytes().replace(f'user_pref("{key}", 0);'.encode(),f'user_pref("{key}", 1);'.encode()))
+    refusal(ff.restore,'later')
+    assert ff.BACKUP.exists()
+print('PASS preserves original appearance values and rejects subsequent edits')
+import upgrade
+with profile() as x:
+    x.prefs.write_bytes(x.prefs.read_bytes()+b'user_pref("layout.css.prefers-color-scheme.content-override", 2);\n')
+    initial=x.prefs.read_bytes()
+    ff.apply()
+    r=json.loads(ff.BACKUP.read_bytes());del r['original'][upgrade.NEW]
+    old={name:(b'previous '+name.encode()) for name in ff.FILES}
+    r['created']={k:hashlib.sha256(v).hexdigest() for k,v in old.items()}
+    ff.BACKUP.write_bytes(json.dumps(r).encode())
+    for name,data in old.items():(x.p/name).write_bytes(data)
+    with patch.object(upgrade,'PRIOR',r['created']):
+        assert upgrade.status(x.p)=='pending'
+        with (x.p/'.parentlock').open('a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            refusal(lambda:upgrade.upgrade(x.p),'Exit Firefox')
+        upgrade.upgrade(x.p)
+        assert upgrade.status(x.p)=='installed'
+    assert ff.verify()['installed']
+    assert x.prefs.read_bytes()==initial
+    ff.restore()
+    assert x.prefs.read_bytes()==initial and not (x.p/'chrome').exists()
+    print('PASS upgrade respects active lock and retains previous Firefox preferences')

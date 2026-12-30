@@ -1,6 +1,6 @@
-/* YRN Signature · Orbit. Only built-in home surfaces. Regular web pages stay untouched. */
-@-moz-document url("about:home"), url("about:newtab") {
-  @media not (forced-colors: active) {
+/* YRN Signature · Orbit. Preserve forced colors and printed documents. */
+@-moz-document url("about:home"), url("about:newtab"), url("about:welcome") {
+  @media screen and (forced-colors: none) {
     :root, body {
       color-scheme: dark !important;
       --newtab-background-color: #171521 !important;
@@ -14,6 +14,7 @@
       --newtab-primary-element-text-color: #211c30 !important;
       --newtab-wordmark-color: #f5efff !important;
       background-color: #171521 !important;
+      color: #f5efff !important;
     }
     .search-wrapper .search-handoff-button {
       background-color: #211c30 !important;
@@ -22,5 +23,92 @@
     }
     .search-wrapper .fake-textbox { color: #c5b8d9 !important; opacity: 1 !important; }
     .top-site-outer .tile { background-color: #332840 !important; }
+  }
+}
+
+/* Leave documents created in blank frames alone once they contain anything. */
+@-moz-document url("about:blank") {
+  @media screen and (forced-colors: none) {
+    html:root:has(> head:empty + body:empty:not([style])):not([style]) {
+      color-scheme: dark;
+      background-color: #171521;
+      color: #f5efff;
+    }
+  }
+}
+
+/* Use Firefox's own design tokens. Preserve warnings, focus and privacy cues. */
+@-moz-document url-prefix("about:preferences"), url-prefix("about:addons"),
+               url-prefix("about:firefoxview"), url("about:downloads"),
+               url("about:privatebrowsing"), url("about:profiles") {
+  @media screen and (forced-colors: none) {
+    :root {
+      color-scheme: dark !important;
+      --background-color-canvas: #171521 !important;
+      --background-color-box: #211c30 !important;
+      --background-color-box-info: #2b223c !important;
+      --text-color: #f5efff !important;
+      --focus-outline-color: #d4bfff !important;
+      background-color: #171521 !important;
+      color: #f5efff !important;
+    }
+    html.private { background-color: #261c3d !important; }
+  }
+}
+
+/* A low-priority fallback for plain HTML only. Skip authored styles, scripts,
+   color hints and embedded content. Site rules always take precedence here. */
+@-moz-document url-prefix("https://"), url-prefix("http://"), url-prefix("file:///") {
+  @media screen and (forced-colors: none) and (prefers-color-scheme: dark) {
+    :where(html:root:not([style], [class], [id], :has(
+      style, link[rel~="stylesheet" i], script, meta[name="color-scheme" i],
+      [style], [bgcolor], [color], [text], [background], [contenteditable],
+      iframe, object, embed, video, svg, canvas
+    ))) {
+      color-scheme: dark;
+      background-color: #171521;
+      color: #f5efff;
+    }
+  }
+}
+
+/* ChatGPT's main surfaces use different token names across releases. Keep
+   markup, code highlighting, media, status colors and controls site-owned. */
+@-moz-document url-prefix("https://chatgpt.com/") {
+  @media screen and (forced-colors: none) {
+    :root {
+      color-scheme: dark !important;
+      --bg-primary: #171521 !important;
+      --bg-secondary: #211c30 !important;
+      --bg-tertiary: #322741 !important;
+      --bg-elevated-primary: #251e35 !important;
+      --bg-elevated-secondary: #322741 !important;
+      --main-surface-primary: #171521 !important;
+      --main-surface-secondary: #211c30 !important;
+      --main-surface-tertiary: #322741 !important;
+      --sidebar-surface-primary: #211c30 !important;
+      --sidebar-surface-secondary: #322741 !important;
+      --sidebar-surface-tertiary: #493662 !important;
+      --composer-surface: #2b223c !important;
+      --message-surface: #382c4c !important;
+      --text-primary: #f5efff !important;
+      --text-secondary: #d7cae8 !important;
+      --text-tertiary: #bcaed3 !important;
+      --icon-primary: #f5efff !important;
+      --icon-secondary: #d4bfff !important;
+      --border-light: #493a60 !important;
+      --border-default: #59496e !important;
+    }
+    :root, body, main.bg-token-main-surface-primary, main.bg-token-bg-primary {
+      background-color: #171521 !important;
+      color: #f5efff !important;
+    }
+    #stage-slideover-sidebar, .bg-token-sidebar-surface-primary {
+      background-color: #211c30 !important;
+      color: #f5efff !important;
+    }
+    .bg-token-composer-surface {
+      background-color: #2b223c !important;
+    }
   }
 }

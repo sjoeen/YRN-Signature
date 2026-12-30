@@ -1,0 +1,121 @@
+/* GTK 4.16+ custom properties for applications using the libadwaita palette. */
+:root {
+  --window-bg-color: #211c30;
+  --window-fg-color: #f5efff;
+  --view-bg-color: #171521;
+  --view-fg-color: #f5efff;
+  --accent-color: #d4bfff;
+  --accent-bg-color: #d4bfff;
+  --accent-fg-color: #171521;
+  --headerbar-bg-color: #332747;
+  --headerbar-fg-color: #f5efff;
+  --headerbar-backdrop-color: #2c243d;
+  --sidebar-bg-color: #211c30;
+  --sidebar-fg-color: #f5efff;
+  --sidebar-backdrop-color: #201b2d;
+  --secondary-sidebar-bg-color: #272137;
+  --secondary-sidebar-fg-color: #f5efff;
+  --secondary-sidebar-backdrop-color: #231f30;
+  --card-bg-color: #302840;
+  --card-fg-color: #f5efff;
+  --dialog-bg-color: #272137;
+  --dialog-fg-color: #f5efff;
+  --popover-bg-color: #282138;
+  --popover-fg-color: #f5efff;
+  --window-radius: 13px;
+  --card-radius: 12px;
+}
+
+windowcontrols button.minimize, windowcontrols button.maximize, windowcontrols button.close {
+  /* A fixed-size disc keeps the hit area tall in GTK 4 header bars. */
+  background-color: transparent;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 30px 30px;
+  background-image: radial-gradient(circle, rgba(235,222,249,0.12) 13.5px, rgba(245,239,255,0.26) 14.4px, transparent 15px);
+}
+windowcontrols button.close {
+  background-image: radial-gradient(circle, rgba(203,156,202,0.28) 13.5px, rgba(245,239,255,0.36) 14.4px, transparent 15px);
+}
+windowcontrols button.minimize:hover, windowcontrols button.maximize:hover {
+  background-image: radial-gradient(circle, #695389 14px, transparent 15px);
+}
+windowcontrols button.close:hover {
+  background-image: radial-gradient(circle, #a5456c 14px, transparent 15px);
+}
+windowcontrols button.minimize:active,
+windowcontrols button.maximize:active, windowcontrols button.close:active {
+  background-image: radial-gradient(circle, #624b85 14px, transparent 15px);
+}
+
+/* GTK 4's built-in light fallback can be selected without a portal. */
+textview.view:not(.sourceview):not(.monospace):not(:disabled),
+entry:not(.flat):not(.error):not(.warning):not(.success):not(:disabled),
+spinbutton:not(.flat):not(.error):not(.warning):not(.success):not(:disabled),
+list:not(.boxed-list):not(.boxed-list-separate):not(.navigation-sidebar):not(.rich-list) {
+  background-color: #171521;
+  color: #f5efff;
+}
+entry:not(.flat):not(.error):not(.warning):not(.success):not(:focus-within),
+spinbutton:not(.flat):not(.error):not(.warning):not(.success):not(:focus-within) {
+  border-color: #615574;
+}
+entry:not(.error):not(.warning):not(.success):focus-within,
+spinbutton:not(.error):not(.warning):not(.success):focus-within {
+  border-color: #d4bfff;
+  outline: 1px solid #d4bfff;
+  outline-offset: -2px;
+}
+entry selection, textview text selection {
+  background-color: #624b85;
+  color: #f5efff;
+}
+button {
+  --yrn-button-bg: #362c49;
+  --yrn-button-border: #615574;
+}
+button:hover {
+  --yrn-button-bg: #49395f;
+  --yrn-button-border: #b79ada;
+}
+button:active, button:checked {
+  --yrn-button-bg: #624b85;
+  --yrn-button-border: #d4bfff;
+}
+button:focus-visible {
+  --yrn-button-border: #d4bfff;
+}
+button.text-button:not(.suggested-action):not(.destructive-action):not(.flat):not(.error):not(.warning):not(.success):not(:link):not(:visited):not(:disabled),
+button.image-button:not(.suggested-action):not(.destructive-action):not(.close):not(.maximize):not(.minimize):not(.flat):not(.error):not(.warning):not(.success):not(:link):not(:visited):not(:disabled) {
+  background-color: var(--yrn-button-bg);
+  background-image: none;
+  border-color: var(--yrn-button-border);
+  color: #f5efff;
+  text-shadow: none;
+  outline-color: #d4bfff;
+}
+entry:disabled:not(.flat), button:disabled:not(.flat):not(.destructive-action):not(.suggested-action) {
+  color: #a39ab2;
+  background-color: #302842;
+  background-image: none;
+  text-shadow: none;
+  border-color: #483e59;
+}
+popover > arrow {
+  background-color: #282138;
+  border-color: #5b516d;
+}
+popover.menu check:checked:not(:disabled), popover.menu radio:checked:not(:disabled) {
+  color: #d4bfff;
+}
+popover.menu separator {
+  background-color: #5b516d;
+}
+headerbar button.flat:not(:disabled):not(.suggested-action):not(.destructive-action):not(.close):not(.minimize):not(.maximize):not(:link):not(:visited) {
+  color: #f5efff;
+  background-image: none;
+  text-shadow: none;
+}
+headerbar button.flat:hover:not(:disabled):not(.suggested-action):not(.destructive-action):not(.close):not(.minimize):not(.maximize):not(:link):not(:visited) {
+  background-color: #594570;
+}

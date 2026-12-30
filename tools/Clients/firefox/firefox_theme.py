@@ -20,14 +20,22 @@ STATE = HOME / '.local/state/yrn-firefox'
 BACKUP = STATE / 'before.json'
 # Install user.js last, once both stylesheets are ready.
 FILES = {
-    'chrome/userChrome.css': 'da978f0218715a2f1ad7b910b83ba348fb1927c447cfbf010ff6bfe6f0bdcdda',
-    'chrome/userContent.css': '89c8de4b20fa8689cb0351f85bf030f27cbb5499d06511b6058d8bfeb7302a9e',
-    'user.js': '89dce739ef234712a31bcd76cc912f5cf39d83d6bea450066adf9391cb69bd59',
+    'chrome/userChrome.css': 'cb69ca7bb7f2867a39b4d783911c78bc701221cb905c209bd5523ba8406c10eb',
+    'chrome/userContent.css': '1c66131993eeec21eb9c4102fb62abfcc6ae70e35b3af3fb31be501a8b6165e0',
+    'user.js': 'b20ff0f66c78bf3217456b0c77a97e7e482f4c8ff294674eb67a21a8a33abc2d',
 }
-WANT = {'browser.tabs.inTitlebar': '0', 'toolkit.legacyUserProfileCustomizations.stylesheets': 'true'}
-VALID = {key: (('0','1','2') if key.startswith('browser.') else ('true','false')) for key in WANT}
+WANT = {
+    'browser.tabs.inTitlebar': '0',
+    'toolkit.legacyUserProfileCustomizations.stylesheets': 'true',
+    'layout.css.prefers-color-scheme.content-override': '0',
+}
+VALID = {
+    'browser.tabs.inTitlebar': ('0', '1', '2'),
+    'toolkit.legacyUserProfileCustomizations.stylesheets': ('true', 'false'),
+    'layout.css.prefers-color-scheme.content-override': ('0', '1', '2', '3'),
+}
 PREF = re.compile(rb'^\s*user_pref\s*\(\s*"(' + b'|'.join(re.escape(k.encode()) for k in WANT) + rb')"')
-VALUE = re.compile(rb'\s*,\s*(true|false|[012])\s*\)\s*;\s*(?://[^\r\n]*)?\s*$')
+VALUE = re.compile(rb'\s*,\s*(true|false|[0123])\s*\)\s*;\s*(?://[^\r\n]*)?\s*$')
 
 
 def require(ok, reason):

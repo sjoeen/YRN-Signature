@@ -1,0 +1,57 @@
+/* Orbit for Teams for Linux. Only Fluent UI colors within the Teams app.
+   No changes to layout, sign-in forms, badges, call states or media. */
+@media (forced-colors: none) {
+  :is(#app, #teams-app, [data-tid="app-layout"], [data-tid="app-bar"]) .fui-FluentProvider,
+  .fui-FluentProvider:has([data-tid="app-bar"], [data-tid="app-layout"], [data-tid="teams-app-bar"]) {
+    --colorNeutralBackground1: #171521 !important;
+    --colorNeutralBackground1Hover: #312943 !important;
+    --colorNeutralBackground1Pressed: #413557 !important;
+    --colorNeutralBackground1Selected: #47385f !important;
+    --colorNeutralBackground2: #211c30 !important;
+    --colorNeutralBackground2Hover: #382e4d !important;
+    --colorNeutralBackground2Pressed: #413557 !important;
+    --colorNeutralBackground2Selected: #493a62 !important;
+    --colorNeutralBackground3: #2c253e !important;
+    --colorNeutralBackground3Hover: #382e4d !important;
+    --colorNeutralBackground3Pressed: #413557 !important;
+    --colorNeutralBackground3Selected: #493a62 !important;
+    --colorNeutralBackground4: #211c30 !important;
+    --colorNeutralBackground5: #1c1929 !important;
+    --colorNeutralBackground6: #171521 !important;
+    --colorNeutralBackgroundDisabled: #382e4d !important;
+    --colorNeutralBackgroundInverted: #f5efff !important;
+    --colorNeutralForeground1: #f5efff !important;
+    --colorNeutralForeground1Hover: #f5efff !important;
+    --colorNeutralForeground1Pressed: #f5efff !important;
+    --colorNeutralForeground1Selected: #f5efff !important;
+    --colorNeutralForeground2: #dcd0ec !important;
+    --colorNeutralForeground2Hover: #f5efff !important;
+    --colorNeutralForeground2Pressed: #f5efff !important;
+    --colorNeutralForeground2Selected: #f5efff !important;
+    --colorNeutralForeground3: #c0b5d1 !important;
+    --colorNeutralForeground4: #ac9ebe !important;
+    --colorNeutralForegroundDisabled: #a99cbf !important;
+    --colorNeutralForegroundInverted: #21152f !important;
+    --colorNeutralStroke1: #68577e !important;
+    --colorNeutralStroke2: #4c4060 !important;
+    --colorNeutralStroke3: #3c334d !important;
+    --colorNeutralStrokeAccessible: #a99cbf !important;
+    --colorBrandForeground1: #d4bfff !important;
+    --colorBrandForeground2: #e4d7ff !important;
+    --colorBrandForegroundLink: #d4bfff !important;
+    --colorBrandForegroundLinkHover: #e4d7ff !important;
+    --colorBrandForegroundLinkPressed: #f5efff !important;
+    --colorBrandBackground: #70519e !important;
+    --colorBrandBackgroundHover: #7959a4 !important;
+    --colorBrandBackgroundPressed: #593e82 !important;
+    --colorBrandBackgroundSelected: #694995 !important;
+    --colorBrandBackground2: #493a62 !important;
+    --colorBrandStroke1: #d4bfff !important;
+    --colorBrandStroke2: #a28ac6 !important;
+    --colorNeutralForegroundOnBrand: #f5efff !important;
+    --colorSubtleBackgroundHover: #d4bfff1f !important;
+    --colorSubtleBackgroundPressed: #d4bfff38 !important;
+    --colorSubtleBackgroundSelected: #d4bfff2b !important;
+    scrollbar-color: #82719f #211c30;
+  }
+}

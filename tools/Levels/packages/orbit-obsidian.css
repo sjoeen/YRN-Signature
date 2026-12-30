@@ -1,0 +1,47 @@
+/* YRN Orbit · Obsidian CSS snippet. Activate in Appearance with Dark mode. */
+@media (forced-colors: none) {
+  body.theme-dark {
+    --color-base-00: #171521;
+    --color-base-05: #1d1929;
+    --color-base-10: #201b2e;
+    --color-base-20: #211c30;
+    --color-base-25: #2c253e;
+    --color-base-30: #413557;
+    --color-base-35: #55466d;
+    --color-base-40: #68577e;
+    --color-base-50: #9181ad;
+    --color-base-60: #a99cbf;
+    --color-base-70: #c0b5d1;
+    --color-base-100: #f5efff;
+    --background-primary: #171521;
+    --background-primary-alt: #1d1929;
+    --background-secondary: #211c30;
+    --background-secondary-alt: #2c253e;
+    --background-modifier-hover: #d4bfff1f;
+    --background-modifier-active-hover: #d4bfff2b;
+    --background-modifier-border: #413557;
+    --background-modifier-border-hover: #68577e;
+    --background-modifier-border-focus: #d4bfff;
+    --interactive-normal: #382e4d;
+    --interactive-hover: #493a62;
+    --interactive-accent: #d4bfff;
+    --interactive-accent-hover: #e4d7ff;
+    --text-normal: #f5efff;
+    --text-muted: #c0b5d1;
+    --text-faint: #a99cbf;
+    --text-accent: #d4bfff;
+    --text-accent-hover: #e4d7ff;
+    --text-on-accent: #21152f;
+    --text-selection: #d4bfff44;
+    --nav-item-color-active: #f5efff;
+    --nav-item-background-active: #493a62;
+    --tab-text-color-active: #d4bfff;
+    --titlebar-background: #211c30;
+    --titlebar-background-focused: #211c30;
+    --titlebar-text-color-focused: #f5efff;
+    --tab-container-background: #211c30;
+    --tab-background-active: #171521;
+    --scrollbar-thumb-bg: #d4bfff44;
+    --scrollbar-active-thumb-bg: #d4bfff77;
+  }
+}

@@ -42,7 +42,12 @@
   #urlbar-input, #searchbar { color: #f5efff !important; }
   .tab-background { border-radius: 13px !important; }
   .tab-close-button { border-radius: 50% !important; }
-  #tabbrowser-tabpanels { background-color: #171521 !important; }
+  /* Firefox paints the container before the new document has a canvas. */
+  :root { --tabpanel-background-color: #171521 !important; }
+  #tabbrowser-tabpanels, #tabbrowser-tabpanels .browserStack,
+  #tabbrowser-tabpanels browser[type="content"] {
+    background-color: var(--tabpanel-background-color) !important;
+  }
   .urlbarView-row[selected] .urlbarView-row-inner {
     background-color: #493662 !important;
     color: #fff8ff !important;

@@ -1,0 +1,25 @@
+popover.background {
+  color: #f5efff;
+  background-color: #282138;
+  border-color: #5b516d;
+  border-radius: 14px;
+}
+
+/* KDE's GTK 3 module owns background-image, so paint the disc underneath. */
+button.titlebutton.minimize, button.titlebutton.maximize, button.titlebutton.close {
+  background-image: none;
+  background-color: rgba(235,222,249,0.12);
+}
+button.titlebutton.close {
+  background-color: rgba(203,156,202,0.28);
+}
+button.titlebutton.minimize:hover, button.titlebutton.maximize:hover {
+  background-color: #695389;
+}
+button.titlebutton.close:hover {
+  background-color: #a5456c;
+}
+button.titlebutton.minimize:active, button.titlebutton.maximize:active,
+button.titlebutton.close:active {
+  background-color: #624b85;
+}

@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
+/usr/bin/python3 -B ./Levels/packages/packages.py restore
+/usr/bin/python3 -B ./Levels/gtk/install.py remove
 /usr/bin/python3 -B ./Levels/manage.py restore
 /usr/bin/python3 -B ./Levels/alerts.py restore
 /usr/bin/python3 -B ./quiet_levels.py restore
