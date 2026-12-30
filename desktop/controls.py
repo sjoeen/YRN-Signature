@@ -182,6 +182,7 @@ class ControlCenter(QWidget):
         self.page=''
         self.data={}
         self.pending=set()
+        self.sliders={}
         self.last_change=0
         self.card=QFrame(self);self.card.setObjectName('controlCard')
         outer=QVBoxLayout(self.card);outer.setContentsMargins(17,13,17,16);outer.setSpacing(10)
@@ -257,12 +258,24 @@ class ControlCenter(QWidget):
         self.select(name)
         self.poll.start(4200)
 
+    def clear_page(self):
+        # A real keyboard, wheel or drag adjustment is a user request even if
+        # the page disappears inside the debounce interval. Ignore programmatic
+        # changes on teardown and never send a completed adjustment twice.
+        active,self.sliders=self.sliders,{}
+        for key,(slider,_,_,delay) in active.items():
+            if delay.isActive():
+                delay.stop()
+                if slider.property('userAdjusted') and slider.isEnabled():
+                    self.run(key,slider.value())
+        clear(self.body)
+
     def show_power(self,action=None):
         if not self.isVisible():self.return_focus=QApplication.focusWidget()
         if not self.shell:
             self.setGeometry(self.host.rect());self.raise_()
         self.poll.stop();self.tick.stop();self.rev+=1;self.page=''
-        self.card.hide();clear(self.body)
+        self.card.hide();self.clear_page()
         box=self.energy_box;clear(box)
         self.energy.show();self.place();self.show()
         row(box,one('Power','group'),None,one('Alt + F4'))
@@ -338,7 +351,7 @@ class ControlCenter(QWidget):
         for menu in self.findChildren(QMenu):
             if menu.isVisible():menu.close()
         self.hide()
-        clear(self.body)
+        self.clear_page()
         self.page=''
         self.data={}
         self.host.indicator.refresh()
@@ -358,7 +371,7 @@ class ControlCenter(QWidget):
         self.rev+=1;self.page=name
         self.error.hide()
         for k,b in self.tabs.items():b.setChecked(k==name)
-        clear(self.body)
+        self.clear_page()
         self.tabs[name].setFocus()
         if name=='Alerts':
             self.body.addWidget(self.host.alerts_widget())
@@ -431,7 +444,7 @@ class ControlCenter(QWidget):
         self.rev+=1
         previous=self.page
         self.page=''
-        clear(self.body)
+        self.clear_page()
         self.body.addStretch()
         self.body.addWidget(label(question,'group'))
         cancel=button('Cancel',lambda:self.select(previous))
@@ -473,7 +486,14 @@ class ControlCenter(QWidget):
             val=one('—','percent');val.setFixedWidth(46);val.setAlignment(Qt.AlignmentFlag.AlignCenter)
             row(block,mark,bar,val)
             delay=QTimer(bar);delay.setSingleShot(True)
-            delay.timeout.connect(lambda k=key,w=bar:self.run(k,w.value()))
+            def commit(k=key,w=bar):
+                w.setProperty('userAdjusted',False)
+                if w.isEnabled():self.run(k,w.value())
+            def requested(_,w=bar):
+                w.setProperty('userAdjusted',True)
+            bar.actionTriggered.connect(requested)
+            bar.sliderMoved.connect(requested)
+            delay.timeout.connect(commit)
             def change(v,w=val,t=delay):
                 w.setText(f'{v}%')
                 t.start(160)

@@ -75,4 +75,8 @@ assert w.headline.value=='0%' and w.graphs['GPU'].number=='0 MHz' and w.graphs['
 assert '0%' in w.history.accessibleDescription()
 w.hide();assert not w.timer.isActive()
 h.close()
+app.removeEventFilter(h)
+h.deleteLater()
+QTest.qWait(65)
+assert sip.isdeleted(w) and sip.isdeleted(h)
 print('PASS history timing, gaps, no duplicate samples, sensor units, input, power, missing data and persisted order')

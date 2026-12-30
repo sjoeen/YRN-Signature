@@ -88,6 +88,12 @@ def main():
     signal.signal(signal.SIGINT,lambda *a:app.quit())
     signal.signal(signal.SIGTERM,lambda *a:app.quit())
     result=app.exec()
+    # Destroy Qt objects and any embedded KParts while the application and
+    # Python bindings are still available, including the independent layer.
+    app.removeEventFilter(surface)
+    if surface.center.shell and not sip.isdeleted(surface.center):
+        sip.delete(surface.center)
+    sip.delete(surface)
     Path(backend.notify_socket()).unlink(missing_ok=True)
     return result
 

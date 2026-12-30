@@ -153,6 +153,23 @@ with ExitStack() as block:
     c=h.center
     edit=QLineEdit(h);edit.setGeometry(720,80,200,48);edit.show();edit.setFocus()
     for size in [(1280,800),(960,540),(352,488),(1829,1143)]:panel(size)
+    for mode in ('dismiss','select','power','confirm'):
+        c.open_page();wait(20);calls.clear()
+        expected=[]
+        for name in ('light','volume'):
+            s=c.sliders[name][0];s.setFocus()
+            target=s.value()-1
+            QTest.keyClick(s,Key.Key_Left)
+            assert s.value()==target
+            expected.append((name,target))
+        if mode=='dismiss':QTest.keyClick(s,Key.Key_Escape)
+        if mode=='select':c.select('Devices')
+        if mode=='power':c.show_power()
+        if mode=='confirm':c.sleep()
+        wait(190)
+        assert sorted((v['action'],v['value']) for v in actions())==sorted(expected),(mode,actions())
+        c.dismiss();wait(10);calls.clear()
+    print('PASS user slider adjustments survive immediate close, navigation, power and confirm exactly once')
     h.motion=True
     for _ in range(10):
         c.open_page();c.show_power();c.open_page('Devices');c.show_power();c.show_power('shutdown');c.dismiss()
