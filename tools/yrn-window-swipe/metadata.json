@@ -1,0 +1,11 @@
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Id": "yrn-window-swipe",
+        "Name": "Three-finger window switch",
+        "Description": "Swipe horizontally with three fingers to switch between open windows.",
+        "Version": "1.0",
+        "EnabledByDefault": false
+    },
+    "X-Plasma-API": "declarativescript"
+}
