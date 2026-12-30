@@ -175,6 +175,15 @@ def app_command(name,installed=None):
     if exe:return (exe,)
     if WIN or name not in FLATPAKS:return
     command=(flatpaks() if installed is None else installed).get(name)
+    if name=='Spotify' and command:
+        # Match the user's managed launcher. Keep the normal Flatpak fallback.
+        script=HOME/'.local/share/yrn-clients/spotify/spotify_launch.py'
+        entry=HOME/'.local/share/applications/com.spotify.Client.desktop'
+        if script.is_file() and not script.is_symlink() and entry.is_file() and not entry.is_symlink():
+            try:
+                if 'X-YRN-Orbit=true' in entry.read_text().splitlines():
+                    return ('/usr/bin/python3','-B',str(script))
+            except (OSError,UnicodeError):pass
     if command:return command
     if name=='Teams':return teams_desktop()
 

@@ -23,4 +23,5 @@ for script in terminal/run center/ui performance/bloom light/ui settings/run; do
     bash "tests/$script.sh"
 done
 bash tests/terminal/run.sh widget_test.py
+bash tests/clients/run.sh tools/Clients
 echo 'All checks passed.'

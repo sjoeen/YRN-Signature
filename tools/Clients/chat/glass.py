@@ -212,7 +212,7 @@ class Faces:
             elif event[0] in (17,18,19,22):again=True
         if again:self.refresh()
 
-tracked={atom(k) for k in ('_NET_CLIENT_LIST','_NET_ACTIVE_WINDOW','_NET_WM_STATE','_NET_WM_ALLOWED_ACTIONS','WM_NORMAL_HINTS','_NET_FRAME_EXTENTS')}
+tracked={atom(k) for k in ('_NET_CLIENT_LIST','_NET_ACTIVE_WINDOW','_NET_WM_STATE','_NET_WM_ALLOWED_ACTIONS','WM_NORMAL_HINTS','_NET_FRAME_EXTENTS','_NET_WM_WINDOW_TYPE','WM_TRANSIENT_FOR','WM_CLASS','_NET_WM_PID')}
 def main():
     app=QCoreApplication(['Glass window buttons'])
     bind(X,'XSetErrorHandler',P,P)(xerror)
