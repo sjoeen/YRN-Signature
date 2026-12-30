@@ -35,12 +35,34 @@ with tempfile.TemporaryDirectory() as base:
             assert set(json.loads(a.RECORD.read_bytes())['previous'])==set(chat_palette.TARGET)
             assert backend.app_command('Spotify',flat)==('/usr/bin/python3','-B',str(a.COMMAND))
             assert backend.app_command('Spotify',{}) is None
+            with patch.object(backend,'flatpaks',return_value=flat):
+                assert backend.startup_state('Spotify') is False
+                with patch.object(backend.os,'access',return_value=False):
+                    assert backend.app('Spotify','startupOn')
+                launch=backend.startup('Spotify')
+                assert '"/usr/bin/flatpak" "run" "com.spotify.Client"' in launch.read_text()
+                assert backend.startup_state('Spotify') and backend.app('Spotify','startupOff')
+                with patch.object(backend.os,'access',return_value=True):
+                    assert backend.app('Spotify','startupOn')
+                assert '"/usr/bin/gtk-launch" "com.spotify.Client"' in launch.read_text()
+                assert backend.startup_state('Spotify') and backend.app('Spotify','startupOn')
             text=a.ENTRY.read_bytes()
             a.ENTRY.write_text('hand edited');expect_failure(a.restore);a.ENTRY.write_bytes(text)
             changed=cfg.read_bytes()
             cfg.write_bytes(changed.replace(b'#171521',b'#171520'));expect_failure(a.restore)
             cfg.write_bytes(changed.replace(b'contrast = 60',b'contrast = 70'))
             a.restore();a.restore()
+            assert backend.startup_state('Spotify')
+            startup=launch.read_text()
+            assert backend.app('Spotify','startupOff') and not launch.exists()
+            early=startup.replace('"/usr/bin/gtk-launch" "com.spotify.Client"',f'"/usr/bin/python3" "-B" "{a.COMMAND}"')
+            launch.write_text(early.replace('spotify_launch.py','other.py'))
+            assert backend.startup_state('Spotify') is None
+            expect_failure(lambda:backend.app('Spotify','startupOff'))
+            launch.write_text(early)
+            assert backend.startup_state('Spotify') and backend.app('Spotify','startupOff')
+            assert not launch.exists()
+            print('PASS Spotify sign-in enable, refresh, fallback, theme removal, foreign commands and disable')
             assert cfg.read_bytes()==original.replace(b'contrast = 60',b'contrast = 70')
             assert backend.app_command('Spotify',flat)==flat['Spotify']
             assert not a.UNIT.exists() and not a.ENTRY.exists()

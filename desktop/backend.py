@@ -209,6 +209,11 @@ def startup_state(name):
     base=Path(exe).name
     if base in TOOLS[name] and not args:return True
     if base=='flatpak' and args==['run',FLATPAKS.get(name)]:return True
+    if name=='Spotify' and managed:
+        if exe=='/usr/bin/gtk-launch' and args==[FLATPAKS[name]]:return True
+        # Recognize the exact early launcher even after its theme was removed.
+        script=str(HOME/'.local/share/yrn-clients/spotify/spotify_launch.py').replace('%','%%')
+        if exe=='/usr/bin/python3' and args==['-B',script]:return True
     if name=='Teams' and base=='gio' and len(args)==2 and args[0]=='launch':
         if Path(args[1]).stem in TEAMS_LAUNCHERS and args[1].endswith('.desktop'):return True
     return None
@@ -272,6 +277,13 @@ def app(name,action):
         for wid in windows:run(wm,'-ic',wid)
     elif action=='startupOn':
         p=startup(name)
+        if name=='Spotify' and command[:2]==('/usr/bin/python3','-B'):
+            # Resolve the desktop ID again at login so removing the theme restores Flatpak.
+            if os.access('/usr/bin/gtk-launch',os.X_OK):
+                command=('/usr/bin/gtk-launch',FLATPAKS[name])
+            else:
+                command=flatpaks().get(name)
+                if not command:raise ValueError('Spotify is not installed.')
         if any(set(arg)&set('\n\r"\\$`') for arg in command):
             raise ValueError('Use your desktop settings to add this launcher at sign-in.')
         line=' '.join('"'+arg.replace('%','%%')+'"' for arg in command)
