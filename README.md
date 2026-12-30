@@ -31,9 +31,17 @@ A saved group remembers the app IDs, order and selected position. When several w
 | ![Horizon browser with a purple mountain landscape](docs/images/horizon.png) | ![Prism cursor set on dark and light surfaces](docs/images/prism.png) |
 | A Qt WebEngine browser with its own profile, reorderable tabs and a night landscape drawn with Qt. | A faceted cursor set with matching resize, selection, drag and busy states. |
 
+### Home in the window switcher
+
+![Glass switcher showing the YRN Home tile over the purple desktop](docs/images/home.png)
+
+Hold **Alt+Tab** or swipe horizontally with three fingers to find **Home**. Its tile uses the same YRN medallion as the sidebar. Select Home to reveal the desktop. Switch back to an app to restore the windows that Home tucked away. On Home, **Alt+F4** opens the power menu. In an application it keeps the usual close and save behavior.
+
 ### Native controls
 
 - **Desktop controls** bring audio, brightness, network, Bluetooth and app switching into a compact panel. Other windows stay interactive while it’s open.
+- **Volume and brightness** share a silent Orbit indicator. [Setup and recovery](docs/workspace-controls.md) covers the indicator, notification frames and app themes.
+- **Spotify tempo** can estimate BPM from a short in-memory sample of the Spotify output. Pause playback or hide the widget to stop analysis.
 - **Screenshots** support rectangle, freehand, window and full-screen capture through Qt and KDE Spectacle.
 - **Window previews** use the KDE portal and PipeWire. Choose a window to share and dismiss the preview to stop it.
 - **Offline dictation** uses Whisper locally. Review the transcript before sending it.
@@ -79,4 +87,4 @@ The desktop shortcuts require focus. Window sizing depends on the app. External 
 bash tests/run.sh
 ```
 
-The full test suite also needs a Plasma desktop installation with System Settings and Konsole for its module and embedded shell checks. The runner copies the source and tests into a temporary directory, uses Qt’s offscreen platform and disconnects the test processes from the live D-Bus session. The suite exercises the desktop, duplicate widgets, keyboard navigation, grouped windows, screenshot selection, alerts and simulated system controls. Hardware, account sign-in and real compositor permissions require separate checks.
+The full suite targets a configured Kubuntu laptop. It requires Plasma, System Settings, Konsole, GTK 3 and 4, and the per-user Flatpak packages for Visual Studio Code, Teams for Linux and Obsidian. Package tests inspect the installed resources. The runner copies the code into a temporary directory. Individual tests use temporary profiles, offscreen Qt, mocked system calls or isolated D-Bus addresses as appropriate. The suite exercises the desktop, duplicate widgets, keyboard navigation, grouped windows, screenshot selection, alerts and simulated system controls. Hardware, account sign-in and real compositor permissions require separate checks.
