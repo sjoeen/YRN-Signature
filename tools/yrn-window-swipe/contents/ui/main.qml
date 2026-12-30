@@ -9,7 +9,7 @@ Item {
     id: root
     readonly property url logo: StandardPaths.locate(StandardPaths.GenericDataLocation,
         "ion-workspace/current/assets/workspace.png")
-    Component.onCompleted: console.info("YRN Glass swipe preview 1.2 ready")
+    Component.onCompleted: console.info("YRN Glass swipe preview 1.3 ready")
 
     // Keep the same order between successive swipes so the third app remains
     // reachable even as the compositor raises each newly selected window.
@@ -32,7 +32,28 @@ Item {
     property string expectedFocus: ""
     property rect area: Qt.rect(0, 0, 0, 0)
 
+    // Use KWin's continuous progress for motion. Only activation changes
+    // focus. The ring can move backwards without cycling the window list.
+    property int origin: -1
+    property real travel: 0
+    property bool leaving: false
+    property bool resetting: false
+    property real fraction: travel
+    Behavior on fraction {
+        enabled: !root.resetting
+        NumberAnimation {
+            duration: root.previewDirection ? 36 : 90
+            easing.type: Easing.OutQuad
+        }
+    }
+
     function dismiss() {
+        fade.stop()
+        leaving = false
+        origin = -1
+        resetting = true
+        travel = 0
+        resetting = false
         hide.stop()
         previewDirection = 0
         expectedFocus = ""
@@ -60,22 +81,51 @@ Item {
             })
         }
         selection = index
-        hide.interval = direction ? 6000 : 1050
+        hide.interval = direction ? 6000 : 310
         hide.restart()
     }
 
+    function closePreview() {
+        if (!tiles.length || leaving) return
+        leaving = true
+        fade.restart()
+    }
+
+    function beginMotion(start, index) {
+        fade.stop()
+        leaving = false
+        resetting = true
+        origin = start < 0 ? index : start
+        travel = 0
+        resetting = false
+    }
+
     function drag(direction, progress) {
-        if (progress < 0.05) return
-        if (previewDirection !== direction) step(direction, true)
-        else hide.restart()
+        if (!Number.isFinite(progress) || progress <= 0) return
+        if (previewDirection !== direction || leaving) {
+            if (progress < 0.035) return
+            step(direction, true)
+        }
+        if (previewDirection !== direction) return
+        travel = Math.min(1, progress)
+        hide.restart()
     }
 
     function cancel(direction) {
-        if (previewDirection === direction) dismiss()
+        if (previewDirection !== direction) return
+        previewDirection = 0
+        hide.stop()
+        travel = 0
+        closePreview()
     }
 
     Timer {
         id: hide
+        onTriggered: root.closePreview()
+    }
+    Timer {
+        id: fade
+        interval: 95
         onTriggered: root.dismiss()
     }
 
@@ -116,6 +166,8 @@ Item {
         Rectangle {
             id: panel
             anchors.fill: parent
+            opacity: root.leaving ? 0 : 1
+            Behavior on opacity { NumberAnimation { duration: 85; easing.type: Easing.OutQuad } }
             readonly property int columns: Math.max(1, Math.min(7, Math.max(3, grid.count),
                 Math.floor((root.area.width * 0.93 - 30) / grid.cellWidth)))
             readonly property int rows: Math.max(1, Math.min(4, Math.ceil(grid.count / columns),
@@ -178,19 +230,33 @@ Item {
                     Accessible.name: modelData.title
                     Accessible.role: Accessible.ListItem
                     Accessible.selected: selected
+                    // Adjacent cells share a single sliding focus ring.
+                    // Crossfade across rows and wraparound instead of sweeping
+                    // through windows that were never selected.
+                    readonly property bool startTile: index === root.origin
+                    readonly property bool adjacent: Math.abs(root.selection - root.origin) === 1 &&
+                        Math.floor(root.selection / panel.columns) === Math.floor(root.origin / panel.columns)
+                    readonly property real weight: selected && startTile ? 1 :
+                        selected ? root.fraction : startTile ? 1 - root.fraction : 0
                     Rectangle {
-                        anchors.fill: parent
-                        anchors.margins: 4
+                        visible: cell.selected || (cell.startTile && !cell.adjacent)
+                        opacity: cell.adjacent ? 1 : cell.weight
+                        x: 4 + (cell.adjacent && cell.selected ?
+                            (root.origin - root.selection) * grid.cellWidth * (1 - root.fraction) : 0)
+                        y: 4
+                        width: parent.width - 8
+                        height: parent.height - 8
                         radius: 20
-                        border.width: cell.selected ? 2 : 0
+                        border.width: 2
                         border.color: "#f2dfff"
-                        color: cell.selected ? "#11362a50" : "transparent"
+                        color: "#20362a50"
                     }
                     Kirigami.Icon {
                         anchors.horizontalCenter: parent.horizontalCenter
                         y: 18
                         width: 38
                         height: 38
+                        scale: 0.92 + 0.08 * cell.weight
                         source: cell.modelData.icon
                         fallback: "preferences-system-windows"
                     }
@@ -260,6 +326,8 @@ Item {
                           : (pos + direction + cycleIds.length) % cycleIds.length
         const target = live.get(cycleIds[i])
         if (!target) return dismiss()
+        if (previewOnly || previewDirection !== direction || leaving || selection !== i)
+            beginMotion(pos, i)
         if (previewOnly) {
             previous = current
             reset.restart()
@@ -267,6 +335,7 @@ Item {
             return
         }
         display(cycleIds, live, i, 0, cycleIds[i])
+        travel = 1
         if (target !== active) {
             previous = cycleIds[i]
             reset.restart()

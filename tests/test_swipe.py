@@ -19,6 +19,8 @@ logic=qml[qml.index('function dismiss('):qml.index('    Timer {',qml.index('func
 script="""
 function qsTr(text){return text}
 var logo='file:///logo.png'
+var fade={running:false,stop:function(){this.running=false},restart:function(){this.running=true}}
+var origin=-1,travel=0,resetting=false,leaving=false
 var tiles=[],selection=-1,expectedFocus="",previewDirection=0,area=null
 var Qt={rect:function(x,y,w,h){return [x,y,w,h]}}
 var hide={running:false,stop:function(){this.running=false},restart:function(){this.running=true}}
@@ -49,6 +51,7 @@ for(let count=1;count<=14;++count){
                 const before=Workspace.activeWindow
                 drag(delta,0.45)
                 expect(Workspace.activeWindow===before,'preview took focus')
+                expect(travel===0.45 && origin===original.indexOf(before) && !leaving,'progress')
                 expect(tiles.length===count && previewDirection===delta && hide.running,'missing preview')
                 expect(area.join(",")==="-1600,100,1600,900",'wrong monitor')
                 const preview=tiles[selection]
@@ -58,7 +61,7 @@ for(let count=1;count<=14;++count){
                 const expected=original[(start+j*delta+count*2)%count]
                 expect(preview.id===expected.internalId && preview.title===expected.caption &&
                        tiles[selection].icon===expected.icon && expectedFocus===expected.internalId,'wrong highlight')
-                expect(previewDirection===0 && hide.running && hide.interval===1050,'missing timeout')
+                expect(previewDirection===0 && hide.running && hide.interval===310 && travel===1 && !leaving,'missing timeout')
                 expect(Workspace.activeWindow===expected,'wrong target '+start+' '+count+' '+j)
                 Workspace.stackingOrder=Workspace.stackingOrder.filter(c=>c!==expected).concat([expected])
                 ++n
@@ -72,7 +75,16 @@ dismiss()
 drag(1,0.01)
 expect(!hide.running && !tiles.length,'scroll jitter')
 drag(1,0.4)
+drag(1,0.86)
+expect(travel===0.86 && origin===0 && selection===1,'motion did not follow finger')
+drag(1,0.25)
+expect(travel===0.25 && Workspace.activeWindow===b,'pullback')
 cancel(1)
+expect(leaving && fade.running && travel===0,'missing cancel fade')
+drag(-1,0.15)
+expect(!leaving && !fade.running && travel===0.15,'reversal during fade')
+cancel(-1)
+dismiss()
 expect(!hide.running && tiles.length===0 && selection===-1 && Workspace.activeWindow===b,'cancelled swipe')
 drag(-1,0.4)
 Workspace.desktops=[1,2]
@@ -107,4 +119,4 @@ engine=QJSEngine()
 result=engine.evaluate(script)
 assert not result.isError(),(result.toString(),result.property('lineNumber').toInt())
 assert result.toInt()==4060
-print('PASS',result.toInt(),'three-finger previews and selections with focus, cancellation, timer, monitor and removal checks plus Home and return')
+print('PASS',result.toInt(),'three-finger previews and selections with focus, cancellation, timer, monitor and removal checks plus Home and return, continuous motion and retreat')
