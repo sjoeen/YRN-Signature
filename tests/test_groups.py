@@ -1,0 +1,196 @@
+import sys,os
+from pathlib import Path
+sys.path.insert(0,str(Path('desktop').resolve()))
+from common import *
+import desktop,window_links,saved_groups
+from saved_groups import *
+from PyQt6.QtTest import QTest
+out=Path('work').resolve()
+assert Path.home().parent==out
+app=QApplication(['Workspace']);app.setStyle('Fusion');app.setStyleSheet(STYLE)
+assert backend.DEV and app.platformName()=='offscreen'
+window_links._catalog=lambda:{}
+window_links._script=lambda *args:(_ for _ in ()).throw(AssertionError('real script forbidden'))
+calls=[];moves=[]
+def wait(n=35):
+ QTest.qWait(n);app.sendPostedEvents(None,QEvent.Type.DeferredDelete);app.processEvents()
+def click(widget):
+ assert not sip.isdeleted(widget) and widget.isVisible() and widget.isEnabled(),(widget.objectName(),widget.isVisible(),widget.isEnabled())
+ QTest.mouseClick(widget,Qt.MouseButton.LeftButton);wait()
+def rec(i,app='firefox',title=None):
+ return window_links._record([f'0_{{00000000-1111-2222-3333-{i:012d}}}',title or f'Private document {i}',app+'.desktop',app,False,False])
+def start():
+ global h,api,l,c
+ api=Api(Path.home())
+ if not api.data:api.data={'board':[], 'pins':['Browser','Notes','Files','Terminal'],'motion':False,'free':False}
+ api.rpc=lambda *args:calls.append(args)
+ h=desktop.Desktop(api);h.resize(1300,820);h.show();h.activateWindow();h.poll.stop()
+ l=h.links;l.live=True;l._move=lambda v:moves.append(v.copy()) or True
+ c=h.center;wait()
+def stop():
+ h.dismiss_all();wait(210);l.live=False;h.close();h.deleteLater();wait()
+def one(s):
+ return next(b for b in c.findChildren(QPushButton) if b.isVisible() and (b.text()==s or b.accessibleName().startswith(s)))
+def review():
+ click(one('Review group'))
+ return choices()
+def choices():return [w for w in c.group_panel.findChildren(QComboBox) if w.isVisible()]
+def groups():
+ c.open_page('Apps'); wait();assert c.fit_mode.isVisible() and c.query.isVisible() and c.results.isVisible()
+ c.show_windows(([],[('1','Desktop 1',True)]));wait(20)
+ assert all(c.pagesHolder.rect().contains(w.geometry()) for w in c.page_buttons)
+ assert all(w.isVisible() and w.width()>=w.minimumSizeHint().width() for w in (c.groups_button,c.fit_mode))
+ assert c.grab(c.card.geometry()).save(str(out/f'apps{h.width()}.png'))
+ click(c.groups_button); assert c.group_panel.isVisible() and not c.query.isVisible() and not c.fit_mode.isVisible() and not c.results.isVisible()
+def assert_group(body,ids,active):
+ assert body.members==ids and body.wid==active and body.tabs.count()==len(ids)
+ assert l._bound[body]==active and body.pin.isChecked()
+ assert [body.tabs.tabData(i) for i in range(len(ids))]==ids
+def validate():
+ for value in ['<bad>.desktop','foo','../../home/foo.desktop','\n.desktop','|.desktop','x'*250+'.desktop','🚀.desktop',True,['app.desktop'],None,{'app':'firefox'},b'foo.desktop','a.desktop\n','a.desktop\x00']:
+  assert identity({'desktop':value})==''
+ for value in ['org.kde.Dolphin.desktop','firefox_firefox.desktop','ga++.desktop','chromium-browser.desktop']:
+  assert identity({'desktop':value})==value.lower()
+ for bad in [None,{},'hello!',[None,{'apps':[],'active':0},{'apps':['x.desktop'],'active':True},{'apps':['x.desktop'],'active':-1},{'apps':['x.desktop'],'active':1},{'apps':['x.desktop','/y.desktop'],'active':0},{'apps':[{},None],'active':0}]]:
+  api.data['windowGroupsV1']=bad
+  assert not saved_groups(api)
+ api.data.pop('windowGroupsV1',None)
+ print('PASS corrupt settings and unsafe IDs rejected')
+start()
+validate()
+groups()
+assert any('first window group' in w.text() for w in c.group_panel.findChildren(QLabel))
+click(c.groups_button);assert c.query.isVisible()
+c.dismiss()
+w=[rec(1),rec(2,'org.kde.dolphin'),rec(3,'org.kde.konsole')]
+ids=[r['id'] for r in w]
+l._set(w)
+for r in w:h.join_window(r);wait(130)
+b=h.tiles['Window'].body
+assert not saved_groups(api)
+api.save()
+assert 'firefox' not in api.path.read_text()
+assert b.pin.isEnabled() and not b.pin.isChecked()
+click(b.pin)
+assert b.pin.isChecked()
+assert saved_groups(api)==[{'apps':['firefox.desktop','org.kde.dolphin.desktop','org.kde.konsole.desktop'],'active':2}]
+b.select(ids[1]);wait(130);assert not b.pin.isChecked()
+click(b.pin)
+assert len(saved_groups(api))==1 and saved_groups(api)[0]['active']==1
+raw=api.path.read_text();assert not any(t in raw for t in ids+['Private document','0_{'])
+click(b.pin)
+assert c.isVisible() and c.group_panel.isVisible()
+fields=review()
+assert len(fields)==3 and all(not f.isEnabled() for f in fields)
+c.dismiss()
+print('PASS save/update from pin, privacy, already-joined windows excluded')
+for width in [1340,600,476,352,340,324,300,275]:
+ h.resize(width,650);wait(120)
+ print('strip',width,b.strip.width(),[(x.geometry().x(),x.width()) for x in (b.tabs,b.pin,b.add,b.detach_button)])
+ assert b.pin.isVisible() and b.pin.width()>14
+ assert all(b.strip.rect().contains(x.geometry()) for x in (b.tabs,b.pin,b.add,b.detach_button)), width
+h.resize(1030,651);wait(150)
+assert h.grab(QRect(0,0,1030,104)).save(str(out/'strip.png'))
+stop()
+moves.clear();start()
+assert h.board==[] and len(saved_groups(api))==1 and not moves
+w=[rec(11),rec(12,'org.kde.dolphin'),rec(13,'org.kde.konsole')]
+ids=[r['id'] for r in w]
+l._set(w[:2]);wait(200)
+assert not h.linked and not moves
+groups()
+assert c.grab(c.card.geometry()).save(str(out/'list.png'))
+fields=review();assert [f.currentData() for f in fields]==[ids[0],ids[1],None]
+click(one('Restore group'));assert c.isVisible() and not h.linked and not moves
+l._set(list(reversed(w)))
+click(one('Refresh'));assert [f.currentData() for f in choices()]==ids
+l._set(w[1:]);wait();click(one('Restore group'))
+assert not h.linked and not moves and 'changed' in c.error.text()
+l._set(w+[rec(14)]);click(one('Refresh'))
+f=choices()[0]
+assert f.currentData() is None and f.count()==3
+f.setCurrentIndex(1)
+assert c.grab(c.card.geometry()).save(str(out/'review.png'))
+click(one('Restore group'));wait(230)
+assert not c.isVisible()
+b=h.tiles['Window'].body
+assert_group(b,ids,ids[1])
+assert set(l._parked)=={ids[0],ids[2]}
+assert not any(rec(14)['id'] in move for move in moves)
+print('PASS cold restart, no automatic moving, missing/changed/ambiguous clients, refresh, active tab and correct identities restored')
+h.dismiss_all();wait(200)
+assert set(l._parked)==set() and set(l._bound)==set()
+l._set([rec(21),rec(22)])
+h.join_window(rec(21));wait(155)
+h.join_window(rec(22));wait(155)
+b=h.tiles['Window'].body
+click(b.pin)
+assert len(saved_groups(api))==2
+h.dismiss_all();wait(200)
+moves.clear();l._set([rec(31),rec(32)])
+groups();click(one('Review group 2'))
+a,d=choices()
+assert a.currentData() is d.currentData() is None
+a.setCurrentIndex(1);d.setCurrentIndex(1)
+click(one('Restore group'));assert not h.linked and not moves
+assert 'different window' in c.error.text()
+d.setCurrentIndex(2)
+click(one('Restore group'));wait(170)
+b=h.tiles['Window'].body
+assert_group(b,[rec(31)['id'],rec(32)['id']],rec(32)['id'])
+print('PASS repeated apps require distinct choices and exact order')
+click(b.pin);click(one('Review group 2'));click(one('Forget saved group'));click(one('Keep'))
+assert len(saved_groups(api))==2
+click(one('Review group 2'));click(one('Forget saved group'));click(one('Forget group'))
+assert len(saved_groups(api))==1 and not b.pin.isChecked() and len(b.members)==2
+c.dismiss()
+print('PASS forget/cancel and active groups unchanged')
+h.dismiss_all();wait()
+l._set(w)
+for width in [1300,650,465,390,352,320]:
+ h.resize(width,600);wait(60)
+ groups();wait(230)
+ print('panel',width,c.card.width(),c.groups_button.geometry(),c.group_panel.geometry())
+ fields=review();wait(80)
+ print('review',width,[f.geometry().width() for f in fields],one('Restore group').geometry())
+ assert c.grab(c.card.geometry()).save(str(out/f'review{width}.png'))
+ c.dismiss();wait()
+h.resize(1200,780);wait()
+c.open_page('Apps');wait(120)
+c.show_windows(([],[(str(i),'Desktop '+str(i),i==0) for i in range(11)]))
+for w in (1280,350,490,820,320,364):
+ h.resize(w,710);wait(90)
+ assert len(c.page_buttons)==13
+ assert all(c.pagesHolder.rect().contains(bt.geometry()) and bt.width()>=bt.minimumSizeHint().width() for bt in c.page_buttons)
+ assert all(bt.width()>=bt.minimumSizeHint().width() for bt in (c.fit_mode,c.groups_button))
+ assert c.group_panel.isHidden() and not c.pagesHolder.isHidden()
+ click(c.groups_button);assert not c.pagesHolder.isVisible()
+ click(c.groups_button);assert c.pagesHolder.isVisible()
+c.dismiss()
+print('PASS 11 desktops across live resizes and group toggles')
+h.resize(1200,780);wait()
+group=saved_groups(api)[0]
+moves.clear()
+h.board=['Notes']*6
+assert restore_group(h,group,ids) and not moves
+h.board=[]
+l.live=False
+assert restore_group(h,group,ids) and not moves
+l.live=True
+assert restore_group(h,group,ids[::-1]) and not moves
+original=l._move
+l._move=lambda commands:False
+assert restore_group(h,group,ids)
+assert not h.linked and not h.board and not l._parked and not l._bound
+l._move=original
+print('PASS no capacity, unavailable backend, wrong app, placement error rollback')
+groups()
+for i in range(15):
+ c.select('Apps');wait(7);click(c.groups_button)
+ c.select('Devices');wait(12)
+ c.select('Controls');wait(14)
+c.dismiss();wait(300)
+print('PASS rapid controls rebuild')
+stop()
+start();assert len(saved_groups(api))==1;stop()
+print('PASS saved preset survives shutdown and delete persists')

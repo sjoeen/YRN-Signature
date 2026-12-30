@@ -1,0 +1,78 @@
+<div align="center">
+  <img src="desktop/assets/workspace.png" alt="Purple YRN medallion" width="104">
+  <h1>YRN Signature</h1>
+  <p><strong>A custom laptop desktop built in Python and PyQt6 for KDE Plasma on Wayland.</strong></p>
+  <p><a href="#the-desktop">Desktop</a> &nbsp; · &nbsp; <a href="#try-it-in-a-window">Run locally</a> &nbsp; · &nbsp; <a href="docs/architecture.md">Architecture</a> &nbsp; · &nbsp; <a href="#testing">Tests</a></p>
+</div>
+
+![YRN Signature with the Horizon browser, a notes pinboard and the Today widget](docs/images/desktop.png)
+
+I built Signature around how I use my laptop. When I’m writing, I want a browser, notes and a calendar on one screen. When I’m coding, I want the editor and terminal to take their place without having to reopen everything. The sidebar and layout switcher let me move between those arrangements.
+
+## The desktop
+
+| Stories | Quick switch |
+| --- | --- |
+| ![Sidebar with three browser cards](docs/images/stories.png) | ![Layout picker over the workspace](docs/images/quick-switch.png) |
+| Group open apps and widget copies along the left edge. Hover to see their cards, then scroll to switch windows. | Save a layout, preview it from the keyboard and undo a switch if you change your mind. |
+
+### One tab strip for different apps
+
+![Window group with Firefox, Konsole and Dolphin](docs/images/window-tabs.png)
+
+A group can hold a browser, a terminal and a file manager. KWin fits the selected window below the tab strip and minimizes the other group members. Detach a tab and the app keeps running.
+
+A saved group remembers the app IDs, order and selected position. When several windows match, you choose the right one. Window titles and document names stay out of the saved group. [How the matching works →](desktop/saved_groups.py)
+
+### Horizon and Prism
+
+| Horizon browser | Prism pointers |
+| --- | --- |
+| ![Horizon browser with a purple mountain landscape](docs/images/horizon.png) | ![Prism cursor set on dark and light surfaces](docs/images/prism.png) |
+| A Qt WebEngine browser with its own profile, reorderable tabs and a night landscape drawn with Qt. | A faceted cursor set with matching resize, selection, drag and busy states. |
+
+### Native controls
+
+- **Desktop controls** bring audio, brightness, network, Bluetooth and app switching into a single overlay.
+- **Screenshots** support rectangle, freehand, window and full-screen capture through Qt and KDE Spectacle.
+- **Window previews** use the KDE portal and PipeWire. Choose a window to share and dismiss the preview to stop it.
+- **Offline dictation** uses Whisper locally. Review the transcript before sending it.
+
+| Widget controls | Screenshot toolbar |
+| --- | --- |
+| ![One capsule with settings, maximize and close](docs/images/capsule.png) | ![Four screenshot modes and cancel](docs/images/tools.png) |
+
+## Try it in a window
+
+The development target is Kubuntu 26.10 with Plasma 6. Use the distribution’s Python interpreter and Qt packages so the bindings match the system libraries.
+
+```bash
+sudo apt install python3-pyqt6 python3-pyqt6.qtwebengine python3-pyqt6.qtwebchannel python3-dbus python3-gi
+/usr/bin/python3 -B desktop/ion_native.py --window --test
+```
+
+Run from the repository root as a regular user. The preview uses a separate state directory. Test mode limits native actions and does not install the desktop, replace a panel or register global shortcuts. To try Horizon, choose **Settings → Widgets → Browser → Built-in tabs** and reopen Browser.
+
+The [machine integration scripts](tools/) target an existing custom Plasma installation. A fresh installation can run the windowed preview without them. See the [integration notes](docs/architecture.md#machine-integration) before using the scripts.
+
+## Keyboard and mouse
+
+| Action | Default |
+| --- | --- |
+| Open apps | <kbd>Ctrl</kbd> + <kbd>K</kbd> |
+| Toggle the sidebar | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>S</kbd> |
+| Duplicate a widget | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>D</kbd> or middle-click its pin |
+| Switch layouts | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>L</kbd> |
+| Switch tabs in a compatible external app | <kbd>Ctrl</kbd> + wheel over its window card |
+| Open controls globally in a configured session | <kbd>Meta</kbd> + <kbd>Space</kbd> |
+| Capture in a configured session | <kbd>Meta</kbd> + <kbd>Shift</kbd> + <kbd>S</kbd> or <kbd>Print</kbd> |
+
+The desktop shortcuts require focus. Window sizing depends on the app. External tab switching requires an accessible tab bar and an unambiguous window match.
+
+## Testing
+
+```bash
+bash tests/run.sh
+```
+
+The runner copies the source and tests into a temporary directory, uses Qt’s offscreen platform and disconnects the test processes from the live D-Bus session. The suite exercises the desktop, duplicate widgets, keyboard navigation, grouped windows, screenshot selection, alerts and simulated system controls. Hardware, account sign-in and real compositor permissions require separate checks.

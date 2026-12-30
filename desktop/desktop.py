@@ -1,0 +1,591 @@
+"""Native Ion desktop surface. Integrated controls for the KDE session."""
+from common import *
+import math
+from capsule import Capsule
+from stories import StoryShelf, stories, paint_button, present
+from panels import Panels
+from controls import ControlCenter, RailStatus
+from today import Today, DeskTime
+from workspace import Workspace, LinkedWindow, caption, saved_board, kind
+
+class IconButton(QAbstractButton):
+    def __init__(self,host,name,tip,action,pin=False):
+        super().__init__(host.rail)
+        self.host,self.name,self.action,self.pin=host,name,action,pin
+        self.app_button=pin or name in host.unpinned or name.startswith("@")
+        self.setAccessibleName(tip);self.setToolTip(tip)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.clicked.connect(lambda:self.activate(MOD.NoModifier))
+        self.origin=None;self.hover=0.
+        self.roll=QVariantAnimation(self);self.roll.valueChanged.connect(self._hover)
+    def _hover(self,v):self.hover=float(v);self.update()
+    def _transition(self,n):
+        self.roll.stop();self.roll.setStartValue(self.hover);self.roll.setEndValue(float(n))
+        self.roll.setDuration(120 if self.host.motion else 0);self.roll.start()
+    def enterEvent(self,e):
+        self._transition(1)
+        if self.app_button or self.name in self.host.groups:self.host.shelf.watch(self)
+        super().enterEvent(e)
+    def leaveEvent(self,e):
+        self._transition(0)
+        if self.host.shelf.anchor is self:self.host.shelf.away()
+        super().leaveEvent(e)
+    def paintEvent(self,e):paint_button(self)
+    def activate(self,mods):
+        self.host.shelf.dismiss()
+        if not mods and not self.host.pair and (self.app_button or self.name in self.host.groups) and len(stories(self.host,self.name))>1:
+            self.host.shelf.anchor=self;self.host.shelf.peek(True)
+        elif self.name in self.host.groups and not mods and not self.host.pair:
+            self.host.choose_running(self.name,self.mapToGlobal(self.rect().topRight()))
+        elif (self.pin or self.name in self.host.unpinned) and mods & MOD.ControlModifier:self.host.duplicate(self.name)
+        elif self.pin or self.name in self.host.unpinned:self.host.open(self.name,bool(mods & (MOD.AltModifier|MOD.ShiftModifier)))
+        else:self.action()
+    def mousePressEvent(self,e):
+        if e.button()==Qt.MouseButton.MiddleButton and (self.pin or self.name in self.host.unpinned):
+            if self.name in TILES:self.host.duplicate(self.name)
+            else:self.host.open(self.name)
+            return
+        if e.button()==Qt.MouseButton.LeftButton:self.origin=e.globalPosition().toPoint();self.mods=e.modifiers();self.setFocus()
+    def contextMenuEvent(self,e):
+        self.host.shelf.dismiss()
+        if self.name in self.host.groups or self.app_button:self.host.rail_menu(self.name,e.globalPos())
+        else:super().contextMenuEvent(e)
+    def wheelEvent(self,e):
+        items=stories(self.host,self.name)
+        dy=e.angleDelta().y()
+        if not items or not dy:return super().wheelEvent(e)
+        if e.modifiers()==MOD.ControlModifier:
+            native=[i for i in items if i.wid]
+            if native:
+                selected=next((i for i in native if i.selected),None)
+                if len(native)>1 and not selected:
+                    self.host.shelf.anchor=self;self.host.shelf.peek(True)
+                    self.host.toast('Use Ctrl+wheel on the window preview you want.')
+                else:self.host.external_tab((selected or native[0]).wid,1 if dy<0 else -1)
+                e.accept();return
+        self.host.shelf.dismiss()
+        step=1 if dy<0 else -1
+        ix=next((i for i,w in enumerate(items) if w.selected),-1 if step>0 else 0)
+        present(self.host,items[(ix+step)%len(items)])
+        e.accept()
+    def mouseReleaseEvent(self,e):
+        if self.origin is None:return
+        p=e.globalPosition().toPoint();delta=(p-self.origin).manhattanLength();self.origin=None
+        if self.pin and delta>=QApplication.startDragDistance():
+            for b in self.host.buttons:
+                if b.pin and b.isVisible() and b.geometry().contains(self.host.rail.mapFromGlobal(p)):
+                    self.host.move_pin(self.name,self.host.pins.index(b.name));return
+        elif self.rect().contains(e.position().toPoint()):self.activate(self.mods|e.modifiers())
+    def keyPressEvent(self,e):
+        if self.pin and e.modifiers() & MOD.ControlModifier and e.key() in (Key.Key_Up,Key.Key_Down):
+            self.host.move_pin(self.name,self.host.pins.index(self.name)+(1 if e.key()==Key.Key_Down else -1));return
+        if e.key() in (Key.Key_Return,Key.Key_Enter,Key.Key_Space):self.activate(e.modifiers());return
+        super().keyPressEvent(e)
+
+class Header(QWidget):
+    def __init__(self,parent,host,name,dialog=False):
+        super().__init__(parent);self.container=parent;self.host=host;self.name=name;self.dialog=dialog;self.pos0=None
+        self.setFixedHeight(39 if not dialog else 44)
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        bar=QHBoxLayout(self);bar.setContentsMargins(11,1,6,1);bar.setSpacing(5)
+        base=kind(name);linked=host.linked.get(name)
+        emblem=host.api.icon('tile' if linked else 'workspace' if dialog else base)
+        icon=QLabel();icon.setPixmap(emblem.pixmap(QSize(16,16)))
+        title=QLabel();title.setTextFormat(Qt.TextFormat.PlainText)
+        title.setText('Workspace' if linked else caption(name))
+        title.setMinimumWidth(0);title.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
+        title.setStyleSheet('font-size:16px;font-weight:600' if dialog else 'font-size:12px;color:#e7dcf6;')
+        for w in (icon,title):w.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        bar.addWidget(icon);bar.addWidget(title,1)
+        self.emblem=icon;self.caption=title;self.dupe=None
+        actions=[]
+        if linked:
+            actions.append(('tile','Fit this window',lambda:host.links.fit(parent.body)))
+        elif not dialog:
+            duplicate=tool(host.api,'duplicate','New '+base+' widget',lambda:host.duplicate(name))
+            duplicate.setCursor(Qt.CursorShape.PointingHandCursor)
+            bar.addWidget(duplicate);self.dupe=duplicate
+            actions.append(('settings','Widget settings',lambda:host.settings(base,name)))
+        actions.append(('expand','Maximize or restore',self.zoom))
+        actions.append(('close','Detach workspace' if linked else 'Close',host.close_panel if dialog else lambda:host.remove(name)))
+        self.actions=Capsule(host.api,actions)
+        bar.addWidget(self.actions)
+    def resizeEvent(self,e):
+        w=self.width()
+        self.caption.setVisible(w>=225)
+        self.emblem.setVisible(w>=185)
+        if self.dupe:self.dupe.setVisible(w>=158)
+        self.layout().setContentsMargins(2 if w<158 else 11,1,2 if w<158 else 6,1)
+        for button in self.actions.findChildren(QToolButton):
+            width=trim((w-16)//3,18,32)
+            if button.width()!=width:button.setFixedWidth(width)
+        super().resizeEvent(e)
+    def zoom(self):
+        if self.dialog:self.host.zoom_panel()
+        else:self.host.expand(self.name)
+    def wheelEvent(self,e):
+        if not self.dialog and e.angleDelta().y():
+            self.host.current=self.name
+            self.host.cycle_widgets(-1 if e.angleDelta().y()>0 else 1)
+            e.accept()
+        else:super().wheelEvent(e)
+    def mouseDoubleClickEvent(self,e):
+        self.pos0=None
+        if self.dialog:self.zoom()
+    def mousePressEvent(self,e):
+        if e.button()==Qt.MouseButton.MiddleButton and not self.dialog:
+            self.host.remove(self.name);return
+        if e.button()!=Qt.MouseButton.LeftButton:return
+        if not self.dialog:self.host.current=self.name
+        self.pos0=e.globalPosition().toPoint();self.xy=self.container.pos()
+        animation=getattr(self.container,'_fadeAnim',None)
+        if animation:animation.stop()
+        if self.dialog or self.host.free:self.container.raise_()
+        self.setCursor(Qt.CursorShape.ClosedHandCursor)
+    def mouseMoveEvent(self,e):
+        if not self.pos0:return
+        delta=e.globalPosition().toPoint()-self.pos0
+        if self.dialog or (self.host.free and not self.host.full):
+            new=self.xy+delta;w=self.container;area=w.parentWidget()
+            w.move(trim(new.x(),0,area.width()-w.width()),trim(new.y(),0,area.height()-w.height()))
+        elif delta.manhattanLength()>6:self.host.highlight(self.host.tile_at(e.globalPosition().toPoint()))
+    def mouseReleaseEvent(self,e):
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        if not self.pos0:return
+        end=e.globalPosition().toPoint();d=(end-self.pos0).manhattanLength();self.pos0=None
+        if self.dialog:return
+        h=self.host;h.highlight(None)
+        if d<6:self.zoom()
+        elif h.free and not h.full:h.capture()
+        elif not h.full:
+            other=h.tile_at(end)
+            if other:h.swap(self.name,other)
+
+class Grip(QWidget):
+    def __init__(self,parent,host,edge,idx=0):
+        super().__init__(parent);self.edge=edge;self.host=host;self.idx=idx;self.start=None
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        shapes={'x':Qt.CursorShape.SplitHCursor,'y':Qt.CursorShape.SplitVCursor,'xy':Qt.CursorShape.SizeAllCursor,
+                'l':Qt.CursorShape.SizeHorCursor,'r':Qt.CursorShape.SizeHorCursor,'t':Qt.CursorShape.SizeVerCursor,
+                'b':Qt.CursorShape.SizeVerCursor,'rb':Qt.CursorShape.SizeFDiagCursor}
+        self.setCursor(shapes[edge]);self.setToolTip('Drag or use arrow keys to resize' + (' · Double-click to balance' if edge in ('x','y','xy') else ''))
+    def paintEvent(self,e):
+        p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self.edge=='rb':
+            p.setPen(QPen(QColor('#d1b9f3' if self.underMouse() or self.hasFocus() else '#9181a8'),1.4))
+            for i in (4,9,14):p.drawLine(17-i,16,16,17-i)
+        elif (self.underMouse() or self.hasFocus()) and self.edge in ('x','y','xy'):
+            p.setPen(QPen(QColor('#b29ae5'),2.5));p.drawLine(self.rect().center()-QPoint(0 if self.edge=='x' else 15,15 if self.edge=='x' else 0),self.rect().center()+QPoint(0 if self.edge=='x' else 15,15 if self.edge=='x' else 0))
+    def enterEvent(self,e):self.update()
+    def leaveEvent(self,e):self.update()
+    def mouseDoubleClickEvent(self,e):
+        if self.edge in ('x','y','xy'):self.host.balance(self.edge)
+    def begin(self):
+        h=self.host
+        if self.edge in ('x','y','xy'):self.orig=list(h.divisions())
+        else:
+            if not h.free or h.full:h.set_free(True)
+            self.orig=self.parentWidget().geometry();self.parentWidget().raise_()
+    def mousePressEvent(self,e):
+        if e.button()!=Qt.MouseButton.LeftButton:return
+        self.start=e.globalPosition().toPoint();self.orig=None
+    def mouseMoveEvent(self,e):
+        if self.start is not None:
+            d=e.globalPosition().toPoint()-self.start
+            if self.orig is None:
+                if d.manhattanLength()<4:return
+                self.begin()
+            self.adjust(d)
+    def mouseReleaseEvent(self,e):
+        self.start=None;self.host.persist()
+    def keyPressEvent(self,e):
+        d={Key.Key_Left:(-1,0),Key.Key_Right:(1,0),Key.Key_Down:(0,1),Key.Key_Up:(0,-1)}.get(e.key())
+        if d:self.begin();self.adjust(QPoint(*d)*(1 if e.modifiers()&MOD.ShiftModifier else 10));self.host.persist()
+        else:super().keyPressEvent(e)
+    def adjust(self,d):
+        h=self.host;w=h.area.width();t=h.area.height()
+        if self.edge in ('x','y','xy'):
+            v=self.orig.copy()
+            if 'x' in self.edge:v[self.idx]+=d.x()/max(w,1)
+            if 'y' in self.edge:v[-1]+=d.y()/max(t,1)
+            h.splits[str(len(h.board))]=h.norm(v);h.arrange();return
+        r=QRect(self.orig);k=self.edge
+        if 'l'in k:r.setLeft(trim(r.left()+d.x(),0,r.right()-263))
+        if 't'in k:r.setTop(trim(r.top()+d.y(),0,r.bottom()-162))
+        if 'r'in k:r.setRight(trim(r.right()+d.x(),r.left()+263,w-1))
+        if 'b'in k:r.setBottom(trim(r.bottom()+d.y(),r.top()+162,t-1))
+        self.parentWidget().setGeometry(r);h.capture()
+
+class Tile(QFrame):
+    def __init__(self,h,name):
+        super().__init__(h.area);self.setObjectName('tile');self.h=h;self.name=name
+        lay=QVBoxLayout(self);lay.setContentsMargins(3,1,3,4);lay.setSpacing(0);lay.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        self.head=Header(self,h,name);lay.addWidget(self.head)
+        key=name;name=kind(key)
+        if name=='Window':
+            self.body=LinkedWindow(h,key)
+            lay.addWidget(self.body.strip)
+        elif name=='Browser':
+            import browser_tabs
+            self.body=browser_tabs.create(h.api)
+        elif name=='Today':self.body=Today(h.api,key)
+        elif name=='Tasks':
+            from personal import Tasks
+            self.body=Tasks(h.api,key)
+        elif name=='Focus':
+            from focus import Focus
+            self.body=Focus(h.api)
+        elif name in INBOX:self.body=h.inbox(name)
+        else:
+            import personal,media_native,tools_native
+            module=personal if name in ['Browser','Notes','Calendar','Tasks'] else media_native if name in ('Spotify','J.A.R.V.I.S') else tools_native
+            self.body=module.create(name,h.api)
+        self.body.setMinimumSize(0,0);lay.addWidget(self.body,1)
+        self.grips=[Grip(self,h,k) for k in ('l','r','t','b','rb')]
+    def resizeEvent(self,e):self.edges()
+    def edges(self):
+        w,t=self.width(),self.height()
+        for g,box in zip(self.grips,[(0,6,5,t-12),(w-5,6,5,t-12),(8,0,w-16,4),(8,t-5,w-16,5),(w-20,t-20,18,18)]):
+            g.setGeometry(*box);g.setVisible(g.edge=='rb' or (self.h.free and not self.h.full));g.raise_()
+
+class Backdrop(QWidget):
+    def mouseDoubleClickEvent(self,e):
+        if self.parent().clean:self.parent().hide_tiles()
+        else:self.parent().apps()
+    def mousePressEvent(self,e):self.parent().close_panel()
+    def contextMenuEvent(self,e):self.parent().apps()
+
+class Desktop(Workspace,Panels,QWidget):
+    def __init__(self,api):
+        super().__init__()
+        self.setWindowTitle('Workspace')
+        self.setObjectName('desktop');self.api=api;api.host=self
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint|Qt.WindowType.WindowStaysOnBottomHint|Qt.WindowType.Window)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        self.board=saved_board(api.get('board',START))
+        self.pins=clean(api.get('pins',PINS),APPS,14)
+        self.splits=api.get('splits',{});self.bounds=api.get('bounds',{})
+        self.free=bool(api.get('free',False));self.clean=bool(api.get('cleanStartup',False))
+        self.full='';self.pair=False;self.motion=api.get('motion',True)
+        self.panel=None;self.modal=None;self.buttons=[];self.tiles={};self.dividers=[];self.notes=api.get('alerts',[])
+        self.area=Backdrop(self);self.rail=QWidget(self);self.rail.setObjectName('rail')
+        self.status=QLabel(self);self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setStyleSheet('background:#352d49;border:1px solid #695985;border-radius:13px;padding:9px 16px')
+        self.status.hide();self.timer=QTimer(self);self.timer.setSingleShot(True);self.timer.timeout.connect(self.status.hide)
+        self.restore=simple('Restore widgets',self.hide_tiles,primary=True);self.restore.setParent(self)
+        self.tint=QWidget(self);self.tint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.start_links()
+        self.shelf=StoryShelf(self)
+        self.deskTime=DeskTime(self)
+        self.indicator=RailStatus(self)
+        self.center=ControlCenter(self)
+        self.redraw_rail();self.changed('tint')
+        api.changed.connect(self.changed)
+        self.poll=QTimer(self);self.poll.timeout.connect(self.take_notifications);self.poll.start(1650)
+        q=QApplication.instance();q.installEventFilter(self)
+        self.reconcile()
+    def changed(self,key):
+        if key=='motion':self.motion=self.api.get('motion',True)
+        if key=='desktopClock':self.deskTime.place()
+        if key=='previews' and getattr(self,'relay',None) and self._relay_mode=='desktop':
+            self.relay.write(b'1' if self.api.get('previews',True) else b'0')
+            self.relay.waitForBytesWritten(20)
+        if key in ('clearRail','floatingRail'):
+            self.indicator.update()
+            for b in self.buttons:b.update()
+        if key in ('plain','tint','strength'):
+            self.tint.setStyleSheet('background:rgba(255,62,12,%d)'%int(self.api.get('strength',20)*2.55))
+            self.tint.setVisible(bool(self.api.get('tint',False)));self.tint.raise_();self.update()
+    def eventFilter(self,obj,e):
+        if self.shelf.isVisible():
+            if e.type()==QEvent.Type.KeyPress and e.key()==Key.Key_Escape:
+                self.shelf.dismiss();return True
+            if e.type()==QEvent.Type.MouseButtonPress and isinstance(obj,QWidget) and obj!=self.shelf and not self.shelf.isAncestorOf(obj):
+                self.shelf.dismiss()
+        if e.type()==QEvent.Type.MouseButtonPress and isinstance(obj,QWidget) and self.area.isAncestorOf(obj):
+            parent=obj
+            while parent and parent!=self.area:
+                if isinstance(parent,Tile):
+                    self.current=parent.name
+                    for b in self.buttons:b.update()
+                    if self.free:parent.raise_()
+                    break
+                parent=parent.parentWidget()
+        if e.type()==QEvent.Type.KeyPress and QApplication.activeModalWidget() is None and QApplication.activePopupWidget() is None:
+            m=e.modifiers();k=e.key()
+            focused=QApplication.focusWidget()
+            active=self.center if self.center.isVisible() else self.panel
+            if active and k in (Key.Key_Tab,Key.Key_Backtab) and m in (MOD.NoModifier,MOD.ShiftModifier):
+                backwards=k==Key.Key_Backtab or bool(m&MOD.ShiftModifier)
+                start=focused if focused and active.isAncestorOf(focused) else active
+                nxt=start
+                while True:
+                    nxt=nxt.previousInFocusChain() if backwards else nxt.nextInFocusChain()
+                    if nxt==start:break
+                    if nxt.focusProxy() is not None:continue
+                    if active.isAncestorOf(nxt) and nxt.isVisible() and nxt.isEnabled() and nxt.focusPolicy() & Qt.FocusPolicy.TabFocus:
+                        nxt.setFocus(Qt.FocusReason.BacktabFocusReason if backwards else Qt.FocusReason.TabFocusReason)
+                        break
+                return True
+            if (isinstance(obj,QKeySequenceEdit) or isinstance(focused,QKeySequenceEdit)
+                    or (focused and isinstance(focused.parentWidget(),QKeySequenceEdit))):
+                if k==Key.Key_Escape and self.panel:self.close_panel();return True
+                return False
+            if self.center.isVisible():
+                if k==Key.Key_Escape:self.center.dismiss();return True
+                return False
+            if k==Key.Key_Space and m==MOD.MetaModifier:self.center.toggle();return True
+            if k==Key.Key_Escape:
+                if self.panel and isinstance(obj,QLineEdit) and obj.property('settingsSearch') and obj.text().strip():
+                    return False
+                if self.panel:self.close_panel()
+                elif self.clean:self.hide_tiles()
+                elif self.pair:self.pair=False;self.rail.update()
+                elif self.full:self.full='';self.arrange(True)
+                else:return False
+                return True
+            if self.trigger_key(e):return True
+            if m==MOD.AltModifier and Key.Key_1<=k<=Key.Key_9:
+                i=k-Key.Key_1
+                if i<len(self.pins):self.open(self.pins[i])
+                return True
+        return False
+    def paintEvent(self,e):
+        p=QPainter(self);r=self.rect()
+        if self.api.get('plain',False):p.fillRect(r,QColor('#352b4e'));return
+        g=QRadialGradient(QPointF(25,20),self.width()*1.22);g.setColorAt(0,QColor('#4b4162'));g.setColorAt(1,QColor('#1a1628'));p.fillRect(r,g)
+        if self.clean or not self.board or self.free:
+            g=QLinearGradient(0,0,0,r.height());g.setColorAt(0,QColor('#1c1931'));g.setColorAt(.6,QColor('#70528b'));g.setColorAt(.79,QColor('#b193c5'));g.setColorAt(1,QColor('#403451'));p.fillRect(r,g)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing);p.setPen(Qt.PenStyle.NoPen)
+            for i in range(130):
+                p.setBrush(QColor(247,239,255,55+i%111));p.drawEllipse(QPointF((i*1999.7)%self.width(),(i*i*3.73)%(self.height()*.64)),.8,.8)
+            p.setBrush(QColor('#ede1fc'));p.drawEllipse(QPointF(r.width()*.78,r.height()*.46),r.height()*.048,r.height()*.048)
+            for j,col in enumerate(['#84699e','#705687','#4b3c67','#342b50','#201c37']):
+                poly=QPolygon([r.bottomLeft()])
+                for i in range(35):
+                    x=i/34; y=.66+j*.061+.05*math.sin(x*10+j)+.054*math.cos(x*9+j*.4)+.018*math.sin(i*93+j)
+                    poly.append(QPoint(round(x*r.width()),round(y*r.height())))
+                poly.append(r.bottomRight());p.setBrush(QColor(col));p.drawPolygon(poly)
+    def redraw_rail(self):
+        self.shelf.dismiss()
+        for b in self.buttons:b.hide();b.deleteLater()
+        self.buttons=[]
+        for key,tip,fn in [('controls','Desktop controls   Meta+Space',self.center.toggle),('Apps','Apps   '+self.shortcuts['Apps'],self.apps),('tile','Tile next app',self.tile_next),('desk','Show desktop   '+self.shortcuts['Hide widgets'],self.hide_tiles)]:
+            self.buttons.append(IconButton(self,key,tip,fn))
+        for name in self.pins:self.buttons.append(IconButton(self,name,name,None,True))
+        for name in self.unpinned:self.buttons.append(IconButton(self,name,name,None))
+        for group in self.extras:
+            self.buttons.append(IconButton(self,group,self.groups[group][0]['app'],lambda:None))
+        self.nextPage=IconButton(self,'more','More apps',self.next_rail_page)
+        self.buttons.append(self.nextPage)
+        for key,tip,fn in [('layouts','Desktop layouts',self.layouts),('alerts','Notifications',lambda:self.center.open_page('Alerts')),('Performance','Performance',lambda:self.open('Performance')),('settings','Settings',self.settings)]:
+            self.buttons.append(IconButton(self,key,tip,fn))
+        self.place_rail()
+    def next_rail_page(self):
+        self.railPage+=1
+        self.place_rail()
+    def place_rail(self):
+        self.indicator.setGeometry(2,self.height()-59,56,52)
+        h=self.height()-59
+        if not self.buttons:return
+        middle=self.buttons[4:-5]
+        # Page long app lists rather than hiding running programs at the bottom.
+        slots=max(2,int((h-20)/24)-8)
+        overflow=len(middle)>slots
+        if overflow:slots-=1
+        self.railSlots=slots
+        pages=max(1,math.ceil(len(middle)/slots))
+        self.railPage%=pages
+        start=self.railPage*slots
+        visible=self.buttons[:4]+middle[start:start+slots]
+        if overflow:
+            self.nextPage.setToolTip(f'More apps   ·   {self.railPage+1} of {pages}')
+            visible.append(self.nextPage)
+        visible.extend(self.buttons[-4:])
+        for b in self.buttons:
+            if b not in visible:b.hide()
+        step=min(51,(h-19)/(len(visible)+.4))
+        split=len(visible)-4
+        for i,b in enumerate(visible):
+            y=8+i*step if i<split else h-8-step*(len(visible)-i)
+            b.setGeometry(1,int(y),58,max(1,int(step)-2));b.show();b.update()
+        self.restore.setVisible(self.clean);self.restore.adjustSize();self.restore.move((self.width()-self.restore.width())//2,self.height()-68)
+    def move_pin(self,n,i):
+        if n in self.pins and 0<=i<len(self.pins):
+            self.railPage=i//self.railSlots
+            self.pins.remove(n);self.pins.insert(i,n);self.api.set('pins',self.pins);self.redraw_rail()
+            for b in self.buttons:
+                if b.pin and b.name==n:b.setFocus();break
+    def resizeEvent(self,e):
+        self.tint.setGeometry(self.rect());self.resize_workspace()
+        if self.panel:self.place_panel()
+        if not self.center.shell and self.center.isVisible():self.center.setGeometry(self.rect())
+    def toast(self,msg):
+        self.status.setText(str(msg)[:174]);self.status.setMaximumWidth(max(180,self.width()-80));self.status.setWordWrap(True)
+        self.status.adjustSize();self.status.move((self.width()-self.status.width())//2,self.height()-self.status.height()-24)
+        self.status.raise_();self.status.show();self.timer.start(3300)
+    def persist(self):
+        self.api.set('board',saved_board(self.board))
+        self.api.set('bounds',{k:v for k,v in self.bounds.items() if kind(k)!='Window'})
+        for k in ('free','splits','pins'):self.api.set(k,getattr(self,k))
+    def fade_tile(self,w):
+        # Animate a non-interactive snapshot. Stop the real widget and its timers immediately.
+        ghost=QLabel(self.area)
+        ghost.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        ghost.setPixmap(w.grab());ghost.setGeometry(w.geometry())
+        fx=QGraphicsOpacityEffect(ghost);ghost.setGraphicsEffect(fx)
+        ghost.show();ghost.raise_()
+        animate(ghost,b'pos',ghost.pos(),ghost.pos()+QPoint(0,11),145)
+        animate(fx,b'opacity',1.,0.,145)
+        fx._fadeAnim.finished.connect(ghost.deleteLater)
+
+    def reconcile(self):
+        if self.current not in self.board:self.current=self.board[-1] if self.board else ''
+        for n in list(self.tiles):
+            if n not in self.board:
+                w=self.tiles.pop(n)
+                if n in self.linked:
+                    w.body.release();self.linked.pop(n,None);self.bounds.pop(n,None)
+                if self.motion and w.isVisible() and not self.clean:
+                    self.fade_tile(w)
+                w.close();w.deleteLater()
+        for n in self.board:
+            if n not in self.tiles:self.tiles[n]=Tile(self,n)
+        self.window_list()
+        self.arrange(True);self.persist()
+    def divisions(self):
+        n=len(self.board);return self.norm(self.splits.get(str(n),[1/3,2/3,.5] if n>=5 else [.5,.5]))
+    def norm(self,values):
+        w=self.area.width();h=self.area.height();cols=3 if len(self.board)>=5 else 2
+        x=min(272/max(w,1),1/cols);y=min(171/max(h,1),.5)
+        v=list(values)
+        if len(v)!=cols:v=[1/3,2/3,.5] if cols==3 else [.5,.5]
+        v[-1]=trim(v[-1],y,1-y)
+        if cols==3:v[1]=trim(v[1],2*x,1-x);v[0]=trim(v[0],x,v[1]-x)
+        else:v[0]=trim(v[0],x,1-x)
+        return v
+    def balance(self,axis='xy'):
+        old=self.divisions();self.splits.pop(str(len(self.board)),None)
+        new=self.divisions()
+        if axis=='x':new[-1]=old[-1]
+        if axis=='y':new[:-1]=old[:-1]
+        self.splits[str(len(self.board))]=new;self.arrange(True);self.persist()
+    def capture(self):
+        a=self.area
+        for n,t in self.tiles.items():
+            if t.isHidden():continue
+            self.bounds[n]=[t.x()/a.width(),t.y()/a.height(),t.width()/a.width(),t.height()/a.height()]
+        self.persist()
+    def set_free(self,flag):
+        if flag and not self.free:
+            self.full='';self.arrange();self.capture()
+        self.free=flag;self.full='';self.arrange();self.persist()
+    def arrange(self,animated=False):
+        if not hasattr(self,'area'):return
+        n=len(self.board);w=self.area.width();h=self.area.height();v=self.divisions()
+        self.shelf.dismiss();self.deskTime.place();self.place_rail();self.update()
+        cols=3 if n>=5 else 2; rows=1 if n<3 else 2
+        xs=[0]+[round(w*x) for x in v[:-1]]+[w];ys=[0,round(h*v[-1]),h] if rows==2 else [0,h]
+        span=n in (3,5);spaces=[]
+        if n>1 and not self.full and not self.free and not self.clean:
+            for i,x in enumerate(xs[1:-1]):spaces.append(('x',i,QRect(x-5,0,10,h)))
+            if rows==2:
+                left=xs[1] if span else 0
+                spaces.append(('y',0,QRect(left,ys[1]-5,w-left,10)))
+                for i,x in enumerate(xs[1:-1]):spaces.append(('xy',i,QRect(x-6,ys[1]-6,12,12)))
+        if [(k,i) for k,i,r in spaces]!=[(g.edge,g.idx) for g in self.dividers]:
+            for g in self.dividers:g.hide();g.deleteLater()
+            self.dividers=[Grip(self.area,self,k,i) for k,i,r in spaces]
+        for i,name in enumerate(self.board):
+            tile=self.tiles[name]
+            entering=tile.isHidden() or not getattr(tile,'positioned',False)
+            show=not self.clean and (not self.full or self.full==name)
+            if name in self.linked and tile.isVisible()!=show:
+                if show:self.links.release_parked([tile.body.wid])
+                else:self.links.park(tile.body.wid)
+            tile.setVisible(show)
+            if tile.isHidden():continue
+            if self.full:r=self.area.rect()
+            elif self.free:
+                default={'Today':[.06,.12,.37,.54], 'Focus':[.49,.12,.29,.48]}.get(name,[.06*i,.06*i,.53,.55])
+                xx,yy,ww,hh=self.bounds.get(name,default)
+                width=trim(round(ww*w),min(w,265),w);height=trim(round(hh*h),min(h,164),h)
+                r=QRect(trim(round(xx*w),0,w-width),trim(round(yy*h),0,h-height),width,height)
+            elif n==1:r=self.area.rect()
+            else:
+                if span and i==0:col=rr=0;bottom=h
+                else:
+                    rr,col=divmod(i-1,cols-1) if span else divmod(i,cols)
+                    if span:col+=1
+                    bottom=ys[rr+1]
+                a=xs[col]+(5 if col else 0);b=ys[rr]+(5 if rr else 0)
+                r=QRect(a,b,xs[col+1]-a-(5 if col<cols-1 else 0),bottom-b-(5 if bottom<h else 0))
+            if getattr(tile,'_fadeAnim',None):tile._fadeAnim.stop()
+            tile.positioned=True
+            if animated and self.motion and tile.isVisible() and entering:
+                tile.setGeometry(r)
+                animate(tile,b'pos',r.topLeft()+QPoint(0,14),r.topLeft(),195)
+            elif animated and self.motion and tile.isVisible() and tile.geometry()!=r:
+                animate(tile,b'geometry',tile.geometry(),r,225)
+            else:tile.setGeometry(r)
+            tile.edges()
+        for g,(_,__,r) in zip(self.dividers,spaces):g.setGeometry(r);g.show();g.raise_()
+        self.tint.raise_()
+    def open(self,name,tile=False):
+        self.close_panel()
+        if name not in APPS:return
+        if name in DIRECT and (name not in TILES or not (tile or self.pair)):
+            self.pair=False;self.api.direct(name);self.place_rail();return
+        tile=tile or self.pair
+        if name not in self.board:
+            name=next((k for k in self.board if kind(k)==name),name)
+        if name not in self.board and len(self.board)>=6 and not (tile and self.full):
+            self.pair=False;self.place_rail();self.toast('Six widgets are open. Close one to add another.');return
+        self.pair=False;self.clean=False
+        if tile and self.full and self.full!=name:
+            # Retain open widgets, including any running timer or unsaved input.
+            if name not in self.board:
+                if len(self.board)>=6:self.toast('Six widgets are open. Close one to add another.');return
+                self.board.append(name)
+            self.full='';self.free=False
+        elif tile or (name not in self.board and (self.free or not self.board)):
+            if name not in self.board:
+                if len(self.board)>=6:self.toast('Six widgets are open. Close one to add another.');return
+                if not self.board and not tile:self.free=True
+                self.board.append(name)
+            self.full=''
+        elif name in self.board:self.expand(name);return
+        else:
+            if len(self.board)>=6:self.toast('Six widgets are open. Close one to add another.');return
+            self.board.append(name);self.full=name
+        self.current=name;self.reconcile();self.tiles[name].raise_()
+    def tile_next(self):
+        self.pair=not self.pair;self.place_rail()
+        if self.pair:self.toast('Choose an app to tile')
+    def expand(self,name):
+        self.current=name;self.full='' if self.full==name else name
+        self.arrange(True)
+    def tile_at(self,g):
+        for name,t in self.tiles.items():
+            if t.isVisible() and t.rect().contains(t.mapFromGlobal(g)):return name
+    def highlight(self,n):
+        for name,t in self.tiles.items():
+            t.setProperty('active',name==n);t.style().unpolish(t);t.style().polish(t)
+    def swap(self,a,b):
+        i,j=self.board.index(a),self.board.index(b);self.board[i],self.board[j]=b,a
+        self.arrange(True);self.persist()
+    def remove(self,name):
+        if name in self.board:self.board.remove(name)
+        if self.current==name:self.current=self.board[-1] if self.board else ''
+        self.full='';self.reconcile()
+    def dismiss_all(self):
+        self.board=[];self.full='';self.clean=False;self.close_panel();self.reconcile()
+    def hide_tiles(self):
+        self.close_panel();self.clean=not self.clean;self.arrange(True)
+    def closeEvent(self,e):
+        if not sip.isdeleted(self.center) and self.center.isVisible():self.center.dismiss()
+        if getattr(self,'relay',None):self.relay.terminate()
+        for key in self.linked:self.tiles[key].body.release()
+        self.api.save();e.accept()
+

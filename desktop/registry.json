@@ -1,0 +1,162 @@
+{
+  "apps": {
+    "Today": {
+      "file": "today",
+      "design": "Agenda",
+      "icon": "M12 3A9 9 0 1 0 21 12A9 9 0 0 0 12 3ZM12 7V12L16 14"
+    },
+    "Focus": {
+      "file": "focus",
+      "design": "Timer",
+      "icon": "M12 6A8 8 0 1 0 20 14A8 8 0 0 0 12 6ZM12 14L16 10M10 2H14M12 2V6M18 8L20 6"
+    },
+    "Browser": {
+      "icon": "M12 2L21 6L19 16L12 22L5 16L3 6ZM7 9L10 11L9 14L12 17L15 14L14 11L17 9",
+      "file": "browser",
+      "design": "Horizon"
+    },
+    "Files": {
+      "icon": "M2 6Q2 4 4 4H9L12 7H20Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18ZM2 10H22",
+      "file": "files",
+      "design": "Columns"
+    },
+    "GitHub": {
+      "icon": "M6 8V16M6 13Q18 13 18 8M9 5A3 3 0 1 1 3 5A3 3 0 1 1 9 5M21 5A3 3 0 1 1 15 5A3 3 0 1 1 21 5M9 19A3 3 0 1 1 3 19A3 3 0 1 1 9 19",
+      "file": "github",
+      "design": "Workbench"
+    },
+    "Notes": {
+      "icon": "M6 4H20V21H6ZM3 7H8M3 12H8M3 17H8M11 9H16",
+      "file": "notes2",
+      "design": "Pinboard"
+    },
+    "Calendar": {
+      "icon": "M4 4H20V20H4ZM4 9H20M10 13L12 12V17",
+      "file": "calendar-c",
+      "design": "Week"
+    },
+    "Spotify": {
+      "icon": "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12M5 9Q12 6 19 10M6 12Q12 10 18 13M7 15Q12 14 16 16",
+      "file": "spotify-d",
+      "design": "Dusk"
+    },
+    "Tasks": {
+      "icon": "M3 13L10 20L22 5",
+      "file": "tasks-c",
+      "design": "Spotlight"
+    },
+    "Downloads": {
+      "icon": "M4 16V21H20V16M12 2V16M6 10L12 16L18 10",
+      "file": "downloads",
+      "design": "Columns"
+    },
+    "Packages": {
+      "icon": "M12 2L22 7V17L12 22L2 17V7ZM2 7L12 12L22 7M12 12V22M7 5L17 10",
+      "file": "packages",
+      "design": "Timeline"
+    },
+    "Terminal": {
+      "icon": "M3 6L9 12L3 18M12 18H21",
+      "file": "terminal",
+      "design": "Toolkit"
+    },
+    "Performance": {
+      "icon": "M3 18A10 10 0 1 1 21 18H3M12 14L17 8",
+      "file": "performance",
+      "design": "Overview"
+    },
+    "Gmail": {
+      "direct": true,
+      "url": "https://mail.google.com/",
+      "icon": "M3 20V5L12 12L21 5V20H17V13L12 17L7 13V20Z"
+    },
+    "Outlook": {
+      "icon": "M9 7V4H22V20H9V17M14 9L16 11L22 6M2 6H14V18H2ZM10.5 12A2.5 3.2 0 1 1 5.5 12A2.5 3.2 0 1 1 10.5 12",
+      "direct": true,
+      "url": "https://outlook.office.com"
+    },
+    "Discord": {
+      "icon": "M8 5L5 6Q2 11 2 17L7 19L9 16M16 5L19 6Q22 11 22 17L17 19L15 16M6 15Q12 19 18 15M6 7Q12 5 18 7M9 11V13M15 11V13",
+      "direct": true
+    },
+    "VS Code": {
+      "icon": "M3 6L6 5L20 18V22L3 9ZM3 15L17 2L21 4V20L17 22V8L6 19L3 18Z",
+      "direct": true
+    },
+    "Teams": {
+      "icon": "M2 7H14V19H2ZM5 10H11M8 10V16M14 10H22V15Q22 20 14 18M16 5A3 3 0 1 1 10 5A3 3 0 1 1 16 5M22 6A2 2 0 1 1 18 6A2 2 0 1 1 22 6",
+      "direct": true
+    },
+    "Steam": {
+      "icon": "M21 8A5 5 0 1 1 11 8A5 5 0 1 1 21 8M18.5 8A2.5 2.5 0 1 1 13.5 8A2.5 2.5 0 1 1 18.5 8M11 17A3.5 3.5 0 1 1 4 17A3.5 3.5 0 1 1 11 17M2 14L8 17M7 13.5L11 8M11 17L17 13",
+      "direct": true
+    },
+    "Obsidian": {
+      "icon": "M4 15L9 4L16 2L20 13L14 22L6 20ZM9 4L14 22L12 10L16 2",
+      "direct": true
+    },
+    "J.A.R.V.I.S": {
+      "icon": "reactor",
+      "file": "voice",
+      "design": "Reactor"
+    }
+  },
+  "settings": {
+    "Home": [],
+    "System": [
+      "Display",
+      "Sound",
+      "Notifications",
+      "Power & battery",
+      "Storage",
+      "Multitasking",
+      "About"
+    ],
+    "Bluetooth & devices": [
+      "Bluetooth",
+      "Mouse",
+      "Touchpad",
+      "Printers",
+      "Keyboard"
+    ],
+    "Network & internet": [
+      "Wi-Fi",
+      "Ethernet",
+      "VPN",
+      "Proxy"
+    ],
+    "Personalization": [
+      "Background",
+      "Colors"
+    ],
+    "Apps": [
+      "Installed apps",
+      "Default apps",
+      "Startup apps"
+    ],
+    "Widgets": [],
+    "Accounts": [
+      "Users",
+      "Online accounts",
+      "Sign-in options"
+    ],
+    "Time & language": [
+      "Date & time",
+      "Language & region",
+      "Typing"
+    ],
+    "Accessibility": [
+      "Accessibility settings"
+    ],
+    "Privacy & security": [
+      "Privacy",
+      "Location",
+      "Camera",
+      "Microphone",
+      "Screen lock"
+    ],
+    "Updates": [
+      "Software updates"
+    ]
+  }
+}

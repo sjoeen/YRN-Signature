@@ -1,0 +1,304 @@
+"""Ion Horizon tabs. No user browser profile, remote debugging, or native JS bridge."""
+from urllib.parse import quote
+import re
+from common import *
+from personal import Browser, ENGINES, key, DEFAULT_SITES
+from browser_horizon import Horizon, APPS_ROW
+
+def load_engine():
+    import PyQt6
+    folder=str(ROOT/'qt-bindings')
+    if folder not in PyQt6.__path__:PyQt6.__path__.append(folder)
+    from PyQt6 import QtWebEngineCore as web
+    from PyQt6.QtWebEngineWidgets import QWebEngineView
+    return web,QWebEngineView
+
+
+def create(api):
+    # Keep the launcher available when Qt WebEngine isn't installed.
+    default='System default' if backend.DEV else 'Built-in tabs'
+    if api.get('Browser',{}).get('browser',default) not in ('Built-in tabs','Ion tabs'):
+        return Browser(api)
+    try:
+        return Tabs(api)
+    except (ImportError, OSError):
+        api.toast('Built-in tabs unavailable. Opening links with your default browser.')
+        return Browser(api)
+
+
+class TabStrip(QTabBar):
+    def tabSizeHint(self,index):
+        width=max(93,min(176,self.width()//max(1,self.count())))
+        return QSize(width,36)
+
+    def minimumTabSizeHint(self,index):
+        return QSize(93,36)
+
+    def wheelEvent(self,e):
+        delta=e.angleDelta().y() or e.angleDelta().x()
+        if delta and self.count():
+            self.setCurrentIndex((self.currentIndex()+(-1 if delta>0 else 1))%self.count())
+            e.accept()
+        else:super().wheelEvent(e)
+
+    def mouseReleaseEvent(self,e):
+        if e.button()==Qt.MouseButton.MiddleButton:
+            i=self.tabAt(e.position().toPoint())
+            if i>=0:self.tabCloseRequested.emit(i)
+            e.accept()
+        else:super().mouseReleaseEvent(e)
+
+
+class Tabs(QWidget):
+    def __init__(self,api):
+        super().__init__()
+        self.api=api
+        self.web,self.viewClass=load_engine()
+        self.setMinimumSize(0,0)
+        if not hasattr(api,'webProfile'):
+            # Keep cookies and site preferences in an isolated, per-user Chromium store.
+            profile=self.web.QWebEngineProfile('Ion',api)
+            profile.setPersistentStoragePath(str(api.path.parent/'web-profile'))
+            profile.setCachePath(str(api.path.parent/'web-cache'))
+            profile.settings().setAttribute(self.web.QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows,False)
+            api.webProfile=profile
+        self.setStyleSheet("""
+          QTabBar {background:transparent;font-size:13px;font-weight:550}
+          QTabBar::tab {color:#ece0fc;background:transparent;border-radius:10px;padding:2px 10px;margin:1px 3px}
+          QTabBar::tab:hover {background:#362947}
+          QTabBar::tab:selected {background:#443557;color:#faf6ff}
+          QTabBar::close-button {image:url("@close");width:12px;height:12px;padding:3px;border-radius:8px;right:7px}
+          QTabBar::close-button:hover {background:#785370}
+          QTabBar QToolButton {background:#211c30;border:none;border-radius:5px;padding:0}
+          QFrame#location {background:#211c30;border:none}
+          QLineEdit#url {background:#171521;color:#f7efff;placeholder-text-color:#c4b6da;
+             font-size:13px;padding:3px 10px;border-radius:16px;border:1px solid transparent}
+          QLineEdit#url:focus {border-color:#a480d2}
+          QPushButton#nav {padding:0;background:transparent;border:none;border-radius:14px;font-size:18px}
+          QPushButton#nav:hover,QPushButton#nav:focus {background:#433759}
+        """.replace('@close',api.asset('close.svg')))
+        box=QVBoxLayout(self);box.setContentsMargins(3,2,3,3);box.setSpacing(0)
+        box.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        self.tabs=TabStrip();self.tabs.setExpanding(False);self.tabs.setTabsClosable(True)
+        self.tabs.setDocumentMode(True);self.tabs.setDrawBase(False)
+        self.tabs.setMovable(True)
+        self.tabs.setElideMode(Qt.TextElideMode.ElideRight)
+        self.tabs.setIconSize(QSize(16,16))
+        self.tabs.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        self.stack=QStackedWidget()
+        self.stack.setMinimumSize(0,0)
+        self.stack.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Ignored)
+        self.tabs.currentChanged.connect(self.switched)
+        self.tabs.currentChanged.connect(self.refresh_rail)
+        self.tabs.tabCloseRequested.connect(self.close_tab)
+        self.tabs.tabMoved.connect(self.moved)
+        def nav(text,tip,fn,pic=None):
+            b=simple(text,fn,pic)
+            b.setObjectName('nav');b.setToolTip(tip);b.setAccessibleName(tip);b.setFixedSize(29,29)
+            b.setIconSize(QSize(18,18))
+            return b
+        self.plus=nav('+','New tab',self.new_tab)
+        bar=row(box,self.tabs,self.plus)
+        bar.setSpacing(2);bar.setContentsMargins(4,3,4,5)
+        bar.setStretch(0,1)
+        bar.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        self.address=QLineEdit();self.address.setObjectName('url');self.address.setPlaceholderText('Search or enter address')
+        self.address.setFixedHeight(33)
+        self.address.setMinimumWidth(0);self.address.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        self.address.setAccessibleName('Address');self.address.returnPressed.connect(self.submit)
+        settings=self.address.addAction(api.icon('settings'),QLineEdit.ActionPosition.LeadingPosition)
+        settings.setText('Browser settings')
+        settings.triggered.connect(self.options)
+        self.back=nav('','Back',lambda:self.action('back'),api.icon('back'))
+        forward=api.icon('back').pixmap(36,36).transformed(QTransform().rotate(180))
+        self.forward=nav('','Forward',lambda:self.action('forward'),QIcon(forward))
+        self.reload=nav('↻','Reload',lambda:self.action('reload'))
+        self.external=nav('↗','Open externally',self.outside)
+        self.more=nav('','More',self.menu,api.icon('more'))
+        strip=QFrame();strip.setObjectName('location')
+        line=QHBoxLayout(strip);line.setContentsMargins(8,6,8,6);line.setSpacing(5)
+        for b in (self.back,self.forward,self.reload,self.address,self.external,self.more):
+            line.addWidget(b,1 if b is self.address else 0)
+        box.addWidget(strip);box.addWidget(self.stack,1)
+        for seq,fn in [('Ctrl+T',self.new_tab),('Ctrl+W',lambda:self.close_tab(self.tabs.currentIndex())),
+                       ('Ctrl+L',self.focus_url),('Ctrl+Tab',lambda:self.cycle(1)),('Ctrl+Shift+Tab',lambda:self.cycle(-1)),
+                       ('Alt+Left',lambda:self.action('back')),('Alt+Right',lambda:self.action('forward')),
+                       ('Ctrl+R',lambda:self.action('reload'))]:
+            key(self,seq,fn)
+        self.new_tab()
+        api.changed.connect(self.preference)
+
+    def resizeEvent(self,event):
+        self.fit_bar()
+
+    def fit_bar(self):
+        on_page=isinstance(self.stack.currentWidget(),self.viewClass)
+        self.external.setVisible(on_page and self.width()>400)
+        self.forward.setVisible(on_page and self.width()>290)
+        self.reload.setVisible(self.width()>228)
+        self.tabs.setMaximumWidth(max(1,min(self.width()-48,self.tabs.count()*176)))
+
+    def options(self):
+        self.api.settings('Browser')
+
+    def menu(self):
+        menu=QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        menu.addAction(self.api.icon('Browser'),'New tab',self.new_tab)
+        home=self.stack.currentWidget()
+        if isinstance(home,Horizon):
+            menu.addAction('Recent sites',home.history)
+        else:
+            menu.addAction('Recent sites',self.recent_sites)
+            menu.addAction('Open externally',self.outside)
+            menu.addAction('Reload',lambda:self.action('reload'))
+        menu.addAction(self.api.icon('Downloads'),'Downloads',lambda:self.api.launch('Downloads'))
+        sites=menu.addMenu('Suggested sites')
+        for pair in self.api.get('Browser',{}).get('sites',DEFAULT_SITES):
+            if not isinstance(pair,(list,tuple)) or len(pair)!=2 or not all(isinstance(v,str) and v for v in pair):continue
+            name,url=pair
+            sites.addAction(name.replace('&','&&'),lambda checked=False,u=url:self.navigate(u))
+        sites.setEnabled(bool(sites.actions()))
+        apps=menu.addMenu('Widgets')
+        for name in APPS_ROW:
+            apps.addAction(self.api.icon(name),name,lambda checked=False,k=name:self.api.launch(k))
+        menu.addSeparator()
+        menu.addAction(self.api.icon('settings'),'Browser settings',self.options)
+        menu.popup(self.more.mapToGlobal(QPoint(0,self.more.height())))
+
+    def recent_sites(self):
+        self.new_tab()
+        self.stack.currentWidget().history()
+
+    def focus_url(self):
+        self.address.setFocus();self.address.selectAll()
+
+    def cycle(self,step):
+        if self.tabs.count():self.tabs.setCurrentIndex((self.tabs.currentIndex()+step)%self.tabs.count())
+
+    def action(self,cmd):
+        view=self.stack.currentWidget()
+        if isinstance(view,self.viewClass):getattr(view,cmd)()
+
+    def outside(self):
+        view=self.stack.currentWidget()
+        if isinstance(view,self.viewClass) and Browser.valid(view.url().toString()):
+            self.api.rpc('web',{'url':view.url().toString()})
+
+    def refresh_rail(self):
+        host=getattr(self.api,'host',None)
+        if host is not None:
+            for button in getattr(host,'buttons',()):
+                if button.name=='Browser':button.update()
+
+    def new_tab(self):
+        page=Horizon(self.api,self.navigate,self.submit_text)
+        i=self.stack.addWidget(page)
+        self.tabs.addTab(self.api.icon('Browser'),'New tab')
+        self.tabs.setCurrentIndex(i)
+        self.switched(i)
+        if self.isVisible():self.focus_url()
+
+    def close_tab(self,i):
+        if not 0<=i<self.stack.count():return
+        page=self.stack.widget(i)
+        self.stack.removeWidget(page);page.deleteLater()
+        self.tabs.removeTab(i)
+        self.refresh_rail()
+        if not self.tabs.count():self.new_tab()
+        else:self.switched(self.tabs.currentIndex())
+        self.focus_url()
+
+    def switched(self,i):
+        if 0<=i<self.stack.count():
+            self.stack.setCurrentIndex(i)
+            self.update_bar(self.stack.widget(i))
+
+    def moved(self,source,destination):
+        page=self.stack.widget(source)
+        if page is None:return
+        self.stack.removeWidget(page)
+        self.stack.insertWidget(destination,page)
+        self.switched(self.tabs.currentIndex())
+
+    def update_bar(self,view):
+        if self.stack.currentWidget()!=view:return
+        is_web=isinstance(view,self.viewClass)
+        self.address.setText(view.url().toString() if is_web else '')
+        self.address.setCursorPosition(0)
+        self.fit_bar()
+        self.back.setEnabled(is_web and view.history().canGoBack())
+        self.forward.setEnabled(is_web and view.history().canGoForward())
+        self.reload.setEnabled(is_web);self.external.setEnabled(is_web)
+
+    def submit(self):
+        self.submit_text(self.address.text())
+
+    def submit_text(self,text):
+        url=text.strip()
+        if not url:return
+        if re.match(r'^[a-zA-Z][a-zA-Z0-9+.-]*://',url) and not Browser.valid(url):
+            self.api.toast('Use an HTTP or HTTPS address.')
+            return
+        if not Browser.valid(url) and not re.fullmatch(r'[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:[/?#]\S*)?',url):
+            engine=self.api.get('Browser',{}).get('engine','Brave')
+            url=ENGINES.get(engine,ENGINES['Brave'])+quote(url,safe='')
+        self.navigate(url)
+
+    def preference(self,k):
+        if k=='Browser':
+            for i in range(self.stack.count()):
+                view=self.stack.widget(i)
+                if isinstance(view,self.viewClass):self.colors(view)
+
+    def colors(self,view):
+        theme=self.api.get('Browser',{}).get('scheme','Dark')
+        view.page().setBackgroundColor(QColor('#171521' if theme=='Dark' else '#ffffff'))
+        view.settings().setAttribute(self.web.QWebEngineSettings.WebAttribute.ForceDarkMode,theme=='Dark')
+
+    def navigate(self,url):
+        if '://' not in url:url='https://'+url
+        if not Browser.valid(url):
+            self.api.toast('Use an HTTP or HTTPS address.');return
+        view=self.stack.currentWidget()
+        if not isinstance(view,self.viewClass):
+            idx=self.stack.currentIndex()
+            self.stack.removeWidget(view);view.deleteLater()
+            view=self.web_view()
+            self.stack.insertWidget(idx,view)
+            self.stack.setCurrentIndex(idx)
+        view.setUrl(QUrl(url));view.setFocus()
+
+    def web_view(self):
+        web=self.web
+        class Page(web.QWebEnginePage):
+            def acceptNavigationRequest(page,url,kind,main):
+                return not main or url.scheme() in ('http','https','about')
+        v=self.viewClass()
+        v.setPage(Page(self.api.webProfile,v))
+        self.colors(v)
+        def title(text):
+            i=self.stack.indexOf(v)
+            if i>=0:
+                self.tabs.setTabText(i,(text or 'Tab')[:23].replace('&','&&'))
+                self.tabs.setTabToolTip(i,text[:120])
+        def loaded(ok):
+            if self.stack.indexOf(v)<0:return
+            self.update_bar(v)
+            url=v.url().toString()
+            if ok and Browser.valid(url):
+                history=self.api.get('horizon.visits',[])
+                self.api.set('horizon.visits',[url]+[a for a in history if a!=url][:17])
+        def request(r):
+            if r.isUserInitiated() and r.requestedUrl().scheme() in ('http','https'):
+                self.new_tab();self.navigate(r.requestedUrl().toString())
+        v.page().newWindowRequested.connect(request)
+        def tab_icon(image):
+            i=self.stack.indexOf(v)
+            if i>=0:self.tabs.setTabIcon(i,image if not image.isNull() else self.api.icon('Browser'))
+        v.iconChanged.connect(tab_icon)
+        v.titleChanged.connect(title)
+        v.urlChanged.connect(lambda _:self.update_bar(v))
+        v.loadFinished.connect(loaded)
+        v.page().windowCloseRequested.connect(lambda:self.close_tab(self.stack.indexOf(v)))
+        return v

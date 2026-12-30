@@ -1,0 +1,37 @@
+# Machine state and credentials
+.env
+.env.*
+*.key
+*.pem
+*.token
+*.log
+*.sock
+*.lock
+*.db
+*.sqlite*
+*.session
+*.kcrash
+core
+core.*
+state.json
+hosts.yml
+*.tar*
+*.bak
+backups/
+.cache/
+.local/
+.config/
+work/
+# Install Qt from the distribution and keep local speech models offline.
+qt-bindings/
+*.so
+*.bin
+*.wav
+*.gguf
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.swp
+.idea/
+.vscode/

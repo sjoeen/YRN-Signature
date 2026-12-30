@@ -1,0 +1,687 @@
+"""Ion’s native settings panel. All local controls use the shared desktop store."""
+from common import *
+from personal import BROWSERS, ENGINES, DEFAULT_SITES, Browser, icon as glyph
+from urllib.parse import urlsplit
+import re
+
+
+CATEGORIES = list(REG['settings'])
+WIDGETS = [k for k,v in APPS.items() if v.get('file')]
+STYLES = """
+QWidget#ionOptions{background:transparent;}
+QFrame#rail{background:#1c1828;border:1px solid #373047;border-radius:15px;}
+QPushButton#category{font-size:13px;text-align:left;border:1px solid transparent;border-radius:9px;
+  background:transparent;padding:0 9px;color:#ded8ef;}
+QPushButton#category:hover{background:#2e273d;}
+QPushButton#category:checked{background:#443555;color:white;}
+QPushButton#category:focus,QPushButton#category:checked:focus{border-color:#a78ed8;}
+QFrame#option{background:#2a2439;border:1px solid #40364e;border-radius:12px;}
+QLabel#prefName{font-size:14px;font-weight:550;color:#f6f2ff;}
+QLabel#caption{font-size:12px;color:#c2b8d5;}
+QLabel#group{font-size:12px;font-weight:600;color:#c8b3e7;padding:8px 1px 2px;}
+QLabel#page{font-size:24px;font-weight:600;color:#fffaff;}
+QPushButton#jump{text-align:left;background:#292337;border:1px solid #3b324b;border-radius:11px;color:#f1ebff;padding:8px 12px;font-size:13px;}
+QPushButton#jump:hover{background:#392f4b;border-color:#58486c;}
+QPushButton#jump:focus{background:#372d4a;border-color:#bba2e3;}
+QPushButton#jump:pressed{background:#4a3b5e;}
+QPushButton#jump:disabled{color:#867a9c;}
+QLineEdit{background:#1d1929;padding:6px 9px;font-size:13px;border-radius:9px;}
+QComboBox{background:#201b2d;font-size:13px;padding:7px 10px;}
+QComboBox QAbstractItemView{background:#262035;color:#f9f2ff;selection-background-color:#55416e;}
+QLabel#banner{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #493763,stop:1 #30263e);
+  border:1px solid #594774;border-radius:15px;font-size:15px;font-weight:500;color:#efe6ff;padding:15px;}
+QPushButton#small{font-size:13px;padding:0 5px;}
+QScrollArea#pageScroll,QWidget#port,QWidget#sheet{background:transparent;border:none;}
+"""
+
+
+class Switch(QAbstractButton):
+    def __init__(self, api, name, initial, save):
+        super().__init__()
+        self.api=api
+        self.setCheckable(True)
+        self.setChecked(bool(initial))
+        self.setAccessibleName(name)
+        self.setToolTip(name)
+        self.setFixedSize(48,30)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.position=float(self.isChecked())
+        self.anim=QVariantAnimation(self)
+        self.anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.anim.valueChanged.connect(self.advance)
+        self.toggled.connect(self.slide)
+        self.toggled.connect(save)
+
+    def advance(self,v):
+        self.position=v;self.update()
+
+    def slide(self,v):
+        self.anim.stop()
+        if not self.api.get('motion',True):
+            self.advance(float(v))
+            return
+        self.anim.setStartValue(self.position)
+        self.anim.setEndValue(float(v))
+        self.anim.setDuration(172)
+        self.anim.start()
+
+    def paintEvent(self,_):
+        p=QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        no=Qt.PenStyle.NoPen
+        p.setPen(no)
+        if self.hasFocus():
+            p.setPen(QPen(QColor('#d7b9ff'),1))
+            p.drawRoundedRect(QRectF(1,1,46,28),14,14)
+            p.setPen(no)
+        t=self.position
+        rgb=[int(a+(b-a)*t) for a,b in [(84,206),(74,179),(102,255)]]
+        p.setBrush(QColor(*rgb).lighter(113 if self.underMouse() else 100))
+        p.drawRoundedRect(QRectF(4,4,40,22),11,11)
+        p.setBrush(QColor('#2a1d41' if t>.5 else '#f0e9ff'))
+        p.drawEllipse(QPointF(15+t*18,15),7.6,7.6)
+
+
+class Jump(QPushButton):
+    def __init__(self,text,fn,icon=None,system=False):
+        super().__init__(text.replace('&','&&'))
+        self.setObjectName('jump')
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedHeight(43)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        self.setAccessibleName(text)
+        self.setToolTip(('Open in system settings   ·   ' if system else '')+text)
+        if icon:
+            self.setIcon(icon);self.setIconSize(QSize(19,19))
+        self.system=system
+        self.clicked.connect(lambda _:fn())
+
+    def paintEvent(self,e):
+        super().paintEvent(e)
+        p=QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor('#cab2eb'),1.6,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap))
+        p.translate(self.width()-22,self.height()/2)
+        if self.system:
+            p.drawLine(-4,4,4,-4);p.drawLine(-3,-4,4,-4);p.drawLine(4,-4,4,3)
+        else:
+            p.drawLine(-2,-4,2,0);p.drawLine(2,0,-2,4)
+
+
+def stretchLine(text,placeholder):
+    e=QLineEdit(text)
+    e.setAccessibleName(placeholder)
+    e.setPlaceholderText(placeholder)
+    e.setMinimumWidth(0)
+    e.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+    return e
+
+
+class Preferences(QWidget):
+    def __init__(self,initial,api):
+        super().__init__()
+        self.api=api
+        self.host=api.host
+        self.setObjectName('ionOptions')
+        self.setStyleSheet(STYLES)
+        self.history=[]
+        self.current='Home'
+        self.resultButtons=[]
+        self.removed=None
+        self.siteRows=[]
+        self.query=''
+        self.setMinimumSize(0,0)
+        self.outer=QVBoxLayout(self)
+        self.outer.setContentsMargins(0,0,0,0)
+        self.outer.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        bar=QHBoxLayout()
+        self.small=QComboBox()
+        self.small.setAccessibleName('Settings category')
+        self.small.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        self.small.addItems(CATEGORIES)
+        self.small.activated.connect(lambda i:self.navigate(CATEGORIES[i]))
+        self.smallSearch=self.searchBox()
+        bar.addWidget(self.small,2);bar.addWidget(self.smallSearch,3)
+        self.outer.addLayout(bar)
+        split=QHBoxLayout();split.setSpacing(15)
+        self.outer.addLayout(split,1)
+        self.rail=QFrame();self.rail.setObjectName('rail');self.rail.setFixedWidth(225)
+        split.addWidget(self.rail)
+        left=QVBoxLayout(self.rail);left.setContentsMargins(10,12,10,10);left.setSpacing(8)
+        self.search=self.searchBox()
+        left.addWidget(self.search)
+        self.nav=scrollbox(left);self.nav.setSpacing(3);self.nav.setContentsMargins(0,0,0,0)
+        self.buttons={}
+        for name in CATEGORIES:
+            b=simple(name.replace('&','&&'),lambda n=name:self.navigate(n),api.icon(name if name!='Home' else 'workspace'))
+            b.setObjectName('category');b.setFixedHeight(39)
+            b.setAccessibleName(name);b.setIconSize(QSize(18,18))
+            b.installEventFilter(self);b.setCheckable(True)
+            self.buttons[name]=b
+            self.nav.addWidget(b)
+        content=QVBoxLayout();content.setSpacing(9)
+        split.addLayout(content,1)
+        self.backButton=tool(api,'back','Back  ·  Alt + Left',self.back)
+        self.heading=label('Settings','page')
+        self.heading.setWordWrap(False)
+        self.heading.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        self.heading.setFixedHeight(40)
+        self.path=label('','caption')
+        self.path.setWordWrap(False)
+        header=row(content,self.backButton,self.heading,self.path)
+        header.setStretch(1,1)
+        self.area=QScrollArea()
+        self.area.setObjectName('pageScroll')
+        self.area.setFrameShape(QFrame.Shape.NoFrame)
+        self.area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.area.setWidgetResizable(True)
+        self.area.viewport().setObjectName('port')
+        self.area.setMinimumSize(0,0)
+        self.area.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Ignored)
+        content.addWidget(self.area,1)
+        self.motion=QVariantAnimation(self)
+        self.motion.setStartValue(0.0);self.motion.setEndValue(1.0)
+        self.motion.setDuration(275)
+        self.motion.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.motion.valueChanged.connect(self.animatePage)
+        self.motion.finished.connect(self.finishAnimation)
+        self.overlay=None
+        for combo,action in [('Alt+Left',self.back),('Ctrl+F',self.focusSearch)]:
+            s=QShortcut(QKeySequence(combo),self)
+            s.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            s.activated.connect(action)
+        if initial in WIDGETS:self.history=['Home','Widgets']
+        elif initial in INBOX:self.history=['Home','System']
+        elif initial in CATEGORIES and initial!='Home':self.history=['Home']
+        self.current=initial if initial in CATEGORIES+WIDGETS+list(INBOX) else 'Home'
+        self.display(False)
+
+    def minimumSizeHint(self):
+        return QSize(270,150)
+
+    def resizeEvent(self,e):
+        super().resizeEvent(e)
+        compact=self.width()<640
+        self.rail.setVisible(not compact)
+        self.small.setVisible(compact)
+        self.smallSearch.setVisible(compact)
+        self.path.setVisible(self.width()>500)
+        if self.overlay:self.finishAnimation()
+
+    def searchBox(self):
+        q=stretchLine('','Find a setting')
+        q.setProperty('settingsSearch',True)
+        q.addAction(glyph('Search','#cbb2f1'),QLineEdit.ActionPosition.LeadingPosition)
+        q.setClearButtonEnabled(True);q.setFixedHeight(37)
+        q.setToolTip('Search settings  ·  Ctrl + F')
+        q.textEdited.connect(self.searchChanged)
+        q.installEventFilter(self)
+        return q
+
+    def focusSearch(self):
+        q=self.search if self.rail.isVisible() else self.smallSearch
+        q.setFocus();q.selectAll()
+
+    def eventFilter(self,obj,event):
+        if event.type()==QEvent.Type.KeyPress:
+            k=event.key()
+            if obj in (self.search,self.smallSearch):
+                if k==Key.Key_Escape and self.query:
+                    self.searchChanged('');self.focusSearch();return True
+                if self.query and self.resultButtons and k in (Key.Key_Down,Key.Key_Return,Key.Key_Enter):
+                    if k==Key.Key_Down:self.resultButtons[0].setFocus()
+                    else:self.resultButtons[0].click()
+                    return True
+            elif obj in self.buttons.values() and k in (Key.Key_Up,Key.Key_Down,Key.Key_Home,Key.Key_End):
+                i=list(self.buttons.values()).index(obj)
+                i=0 if k==Key.Key_Home else len(CATEGORIES)-1 if k==Key.Key_End else (i+(1 if k==Key.Key_Down else -1))%len(CATEGORIES)
+                b=self.buttons[CATEGORIES[i]]
+                b.setFocus();b.click();return True
+            elif obj in self.resultButtons and k in (Key.Key_Return,Key.Key_Enter,Key.Key_Up,Key.Key_Down):
+                if k in (Key.Key_Return,Key.Key_Enter):obj.click()
+                else:
+                    i=self.resultButtons.index(obj)+(1 if k==Key.Key_Down else -1)
+                    if i<0:self.focusSearch()
+                    elif i<len(self.resultButtons):self.resultButtons[i].setFocus()
+                return True
+        return super().eventFilter(obj,event)
+
+    def setQuery(self,v):
+        self.query=v.strip()
+        for q in (self.search,self.smallSearch):
+            if q.text()!=v:q.setText(v)
+
+    def searchChanged(self,v):
+        before=self.query
+        self.setQuery(v)
+        self.display(bool(before)!=bool(self.query))
+
+    def back(self):
+        if self.query:
+            self.searchChanged('');self.focusSearch()
+        elif self.history:
+            self.current=self.history.pop()
+            self.display(True,True)
+        else:self.host.close_panel()
+
+    def navigate(self,name):
+        if self.current!=name:
+            self.history=(self.history+[self.current])[-32:]
+            self.current=name
+        self.setQuery('')
+        self.display()
+
+    def finishAnimation(self):
+        self.motion.stop()
+        if self.overlay:
+            self.overlay.hide();self.overlay.deleteLater()
+            self.overlay=None
+        if self.area.widget():self.area.widget().setGraphicsEffect(None)
+
+    def animatePage(self,t):
+        if self.overlay:
+            self.overlay.move(round(-self.direction*t*37),0)
+            self.overlay.graphicsEffect().setOpacity((1-t)*.75)
+        if self.area.widget() and self.area.widget().graphicsEffect():
+            self.area.widget().graphicsEffect().setOpacity(.16+.84*t)
+
+    def display(self,animated=True,reverse=False):
+        self.finishAnimation()
+        animated=animated and self.api.get('motion',True) and self.isVisible()
+        old=self.area.viewport().grab() if animated else None
+        self.direction=-1 if reverse else 1
+        self.resultButtons=[]
+        self.siteRows=[]
+        n=self.current
+        category='Widgets' if n in WIDGETS else 'System' if n in INBOX else n
+        for name,b in self.buttons.items():b.setChecked(name==category and not self.query)
+        self.small.setCurrentText(category)
+        self.heading.setText('Search results' if self.query else n)
+        self.backButton.setEnabled(bool(self.history or self.query))
+        self.path.setText('Widgets' if not self.query and n in WIDGETS else '')
+        page=QWidget();page.setObjectName('sheet')
+        self.box=QVBoxLayout(page);self.box.setContentsMargins(1,1,4,12);self.box.setSpacing(7)
+        self.box.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.box.setSizeConstraint(QLayout.SizeConstraint.SetMinAndMaxSize)
+        if self.query:self.results()
+        elif n in WIDGETS:self.widgetOptions(n)
+        elif n in INBOX:self.alerts(n)
+        else:self.category(n)
+        prior=self.area.takeWidget()
+        if prior:prior.hide();prior.deleteLater()
+        self.area.setWidget(page);self.area.verticalScrollBar().setValue(0)
+        if animated and old and not old.isNull():
+            self.overlay=QLabel(self.area.viewport());self.overlay.setPixmap(old)
+            self.overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            self.overlay.resize(self.area.viewport().size())
+            self.overlay.setGraphicsEffect(QGraphicsOpacityEffect(self.overlay))
+            page.setGraphicsEffect(QGraphicsOpacityEffect(page))
+            self.overlay.show();self.animatePage(0)
+            self.motion.start()
+
+    def section(self,t):
+        self.box.addWidget(label(t.upper(),'group'))
+
+    def jump(self,t,fn,pic=None,system=False):
+        b=Jump(t,fn,self.api.icon(pic) if pic else None,system)
+        b.installEventFilter(self)
+        self.resultButtons.append(b)
+        self.box.addWidget(b)
+        return b
+
+    def dest(self,name,title=None):
+        return self.jump(title or name,lambda:self.navigate(name),name if name!='Home' else 'workspace')
+
+    def device(self,t):
+        return self.jump(t,lambda:self.api.rpc('systemSettings',{'topic':t}),system=True)
+
+    def card(self,name,detail='',control=None):
+        pane=QFrame();pane.setObjectName('option')
+        line=QHBoxLayout(pane);line.setContentsMargins(13,10,11,10)
+        body=QVBoxLayout();body.setSpacing(3)
+        body.addWidget(label(name,'prefName'))
+        if detail:body.addWidget(label(detail,'caption'))
+        line.addLayout(body,1)
+        if control:line.addWidget(control)
+        self.box.addWidget(pane)
+        return control
+
+    def toggle(self,title,key,default=False,detail=''):
+        return self.card(title,detail,Switch(self.api,title,self.api.get(key,default),lambda v:self.api.set(key,v)))
+
+    def choice(self,title,items,value,callback,desc=''):
+        cb=QComboBox();cb.addItems(list(items));cb.setCurrentText(value)
+        cb.setMinimumWidth(110);cb.setMaximumWidth(195)
+        cb.setAccessibleName(title)
+        cb.currentTextChanged.connect(callback)
+        return self.card(title,desc,cb)
+
+    def results(self):
+        matches=[]
+        extra={'System':'red light tint strength night display brightness alerts previews do not disturb',
+               'Accessibility':'motion animation effects transition replay reduced',
+               'Personalization':'theme background clean start wallpaper purple panels pins layout free startup',
+               'Apps':'app switches pins startup',
+               'Browser':'website links search engine default browser brave google duckduckgo suggestions horizon clock history',
+               'GitHub':'workbench repository github folder private editor projects',
+               'J.A.R.V.I.S':'jarvis chat voice assistant codex claude microphone',
+               'Spotify':'music tempo vinyl record snow',
+               'Performance':'battery resources apps monitor power',
+               'Notes':'pinboard notes font typeface',
+               'Today':'desktop clock agenda week schedule tasks events',
+               'Focus':'timer alarm concentration pomodoro duration',
+               'Calendar':'date week events',
+               'Tasks':'focus spotlight completed'}
+        needle=self.query.casefold().split()
+        for name in CATEGORIES+WIDGETS:
+            search=(name+' '+extra.get(name,'')+' '+APPS.get(name,{}).get('design','')).casefold()
+            if all(s in search for s in needle):
+                matches.append((not all(s in name.casefold() for s in needle),name,False))
+        for group,topics in REG['settings'].items():
+            for topic in topics:
+                if all(s in topic.casefold() for s in needle):matches.append((False,topic,True))
+        if matches:
+            for _,name,system in sorted(matches):
+                if system:self.device(name)
+                else:self.dest(name)
+        else:self.card('No settings found','Try “red light”, “browser” or “Wi-Fi”.')
+
+    def red(self):
+        self.toggle('Red light','tint',False,'Apply a warmer tint to the desktop.')
+        slider=QSlider(Qt.Orientation.Horizontal);slider.setRange(1,60)
+        slider.setAccessibleName('Red light strength')
+        slider.setValue(int(self.api.get('strength',20)))
+        slider.setMinimumWidth(76);slider.setMaximumWidth(155)
+        panel=QWidget();bar=QHBoxLayout(panel);bar.setContentsMargins(0,0,0,0)
+        value=label(f'{slider.value()}%','caption');value.setFixedWidth(35)
+        bar.addWidget(slider);bar.addWidget(value)
+        def adjust(v):
+            self.api.set('strength',v);value.setText(f'{v}%')
+        slider.valueChanged.connect(adjust)
+        self.card('Strength','',panel)
+
+    def alerts(self,n=None):
+        self.toggle('Do not disturb','dnd',False,'Keep notifications in the center without banners.')
+        def preview(enabled):
+            self.api.set('previews',enabled)
+            if hasattr(self.host,'update_alerts'):self.host.update_alerts()
+        self.card('Show previews','Include message text in new notifications.',
+                  Switch(self.api,'Show previews',self.api.get('previews',True),preview))
+        self.jump('Notification center',self.host.show_alerts,'alerts')
+        if n:self.jump('Open '+n,lambda:self.api.launch(n),n)
+
+    def category(self,n):
+        host=self.host
+        if n=='Home':
+            count=len(self.api.get('board',START))
+            self.box.addWidget(label(str(count)+' widget'+('' if count==1 else 's')+' open','banner'))
+            self.section('Workspace')
+            self.jump('Desktop layouts',host.layouts,'layouts')
+            self.jump('Keyboard shortcuts',host.shortcut_panel,'Keyboard')
+            self.dest('Personalization','Background and layout')
+            self.dest('Widgets','Customize widgets')
+            self.jump('Edit sidebar pins',host.edit_pins,'pin')
+            self.section('Quick settings')
+            self.jump('Desktop controls    ·    Meta + Space',lambda:(host.close_panel(),host.center.open_page()),'controls')
+            self.red()
+            self.dest('Network & internet')
+            self.dest('Accessibility')
+        elif n=='System':
+            self.jump('Sound, brightness and devices',lambda:(host.close_panel(),host.center.open_page()),'controls')
+            self.red()
+            self.section('Notifications')
+            self.alerts()
+        elif n=='Personalization':
+            self.toggle('Start with a clean desktop','cleanStartup',False,'Restore your saved board with Ctrl + Shift + Space.')
+            def sidebar(choice):
+                self.api.set('floatingRail',choice=='Transparent')
+                self.api.set('clearRail',choice=='Rings')
+            current='Transparent' if self.api.get('floatingRail',True) else 'Rings' if self.api.get('clearRail',False) else 'Filled'
+            self.choice('Sidebar style',('Transparent','Rings','Filled'),current,sidebar,
+                        'Transparent keeps only activity, focus and hover indicators.')
+            self.jump('Show sidebar' if host.railHidden else 'Hide sidebar',lambda:(host.close_panel(),host.toggle_rail()),'pin')
+            self.toggle('Desktop clock','desktopClock',True,'Show the date and time when no widgets are open.')
+            self.toggle('Plain purple background','plain',False,'Hide the Horizon landscape on the empty desktop.')
+            self.card('Free layout','Move and resize widgets independently.',Switch(self.api,'Free layout',host.free,host.set_free))
+            def balance():
+                host.set_free(False);host.balance();host.close_panel()
+            self.jump('Balance tiles',balance,'tile')
+            self.jump('Desktop layouts',host.layouts,'layouts')
+            self.jump('Keyboard shortcuts',host.shortcut_panel,'Keyboard')
+            self.jump('Edit sidebar pins',host.edit_pins,'pin')
+        elif n=='Apps':
+            self.jump('Edit sidebar pins',host.edit_pins,'pin')
+            self.jump('App switches and startup',lambda:self.api.launch('Performance'),'Performance')
+        elif n=='Widgets':
+            for name in WIDGETS:self.dest(name,name+'    ·    '+APPS[name].get('design',''))
+        elif n=='Accessibility':
+            self.toggle('Animation effects','motion',True,'Enable transitions while navigating the workspace.')
+            self.jump('Replay animation',self.display,'restore')
+            self.red()
+        elif n=='Privacy & security':
+            self.alerts()
+            self.dest('Browser','Recent sites and shortcuts')
+        topics=REG['settings'].get(n,[])
+        if topics:
+            self.section('Open in system settings')
+            for topic in topics:self.device(topic)
+
+    def widgetOptions(self,n):
+        self.jump('Open '+n+'    ·    '+APPS[n].get('design',''),lambda:self.api.launch(n),n)
+        api=self.api
+        prefix='native.tools.'+n+'.'
+        def tile():
+            tiles=getattr(self.host,'tiles',{})
+            origin=getattr(self.host,'settings_key','')
+            target=origin if origin in tiles and origin.partition('#')[0]==n else next((k for k in tiles if k.partition('#')[0]==n),n)
+            return getattr(tiles.get(target),'body',None)
+        if n=='Today':
+            self.toggle('Desktop clock','desktopClock',True,'Click the clock on an empty desktop to open Today.')
+            self.choice('Clock format',['24-hour','12-hour'],api.get('Today',{}).get('format','24-hour'),lambda v:self.pref('Today','format',v))
+            self.switchPref('Today','Show completed tasks','completed')
+            self.dest('Calendar','Start of the week')
+        elif n=='Focus':
+            self.choice('Session length',['5 min','15 min','25 min','50 min'],str(api.get('Focus',{}).get('minutes',25))+' min',
+                        lambda v:self.pref('Focus','minutes',int(v.split()[0])))
+            self.card('Focus sessions','Hiding the widget keeps the timer running. Closing it cancels the session.')
+            self.device('Notifications')
+        elif n=='Browser':
+            self.browserOptions()
+        elif n=='Notes':
+            self.choice('Note typeface',['Default','Serif','Monospace'],api.get('Notes',{}).get('font','Default'),
+                        lambda v:self.pref('Notes','font',v))
+            self.switchPref('Notes','Show edit times','meta')
+            self.card('Pinboard','Notes save as you type. Drag to rearrange notes within each pinned or unpinned group.')
+        elif n=='Calendar':
+            self.choice('First day of the week',['Monday','Sunday'],api.get(n,{}).get('week','Monday'),
+                        lambda v:self.pref('Calendar','week',v))
+            self.switchPref(n,'Show event count','meta')
+            self.card('Move an event','Drag to a day, or use Ctrl + Left or Right on an event.')
+        elif n=='Tasks':
+            self.switchPref(n,'Show quick add','quick')
+            self.switchPref(n,'Show due dates in the queue','dates')
+            self.card('Choose what’s next','Drag a task to the top or click its handle to feature it.')
+        elif n=='Spotify':
+            self.toggle('Snow','snow',True)
+            self.toggle('Animation effects','motion',True,'Controls movement throughout the workspace.')
+            self.card('Record speed','Open This laptop in Spotify and tap the beat to set the tempo for the current song.')
+        elif n=='J.A.R.V.I.S':
+            self.choice('Chat assistant',['Codex','Claude Code'],api.get('assistant','Codex'),lambda v:api.set('assistant',v))
+            self.toggle('Animation effects','motion',True,'Controls movement throughout the workspace.')
+            self.device('Microphone')
+        elif n=='GitHub':
+            base=stretchLine(api.get(prefix+'base','~/Projects'),'Repository folder')
+            base.setMaximumWidth(275)
+            def folder():
+                value=base.text().strip()
+                if value and (value.startswith('~/') or value.startswith('/')) and '..' not in Path(value).parts and (
+                        value.startswith('~/') or Path(value).is_relative_to(Path.home())):
+                    if value!=api.get(prefix+'base','~/Projects'):
+                        api.set(prefix+'base',value)
+                else:
+                    api.toast('Use a folder inside your home directory.')
+                    base.setText(api.get(prefix+'base','~/Projects'))
+            base.editingFinished.connect(folder)
+            self.card('Repository folder','Inside your home directory.',base)
+            self.choice('New repository visibility',['private','public'],api.get(prefix+'visibility','private'),
+                        lambda v:api.set(prefix+'visibility',v))
+            editor=stretchLine(api.get(prefix+'editor','code'),'Editor command')
+            editor.setMaximumWidth(185)
+            def editorCommand():
+                cmd=editor.text().strip()
+                if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]*',cmd):
+                    api.toast('Enter the program name without arguments.')
+                    editor.setText(api.get(prefix+'editor','code'));return
+                api.set(prefix+'editor',cmd)
+            editor.editingFinished.connect(editorCommand)
+            self.card('Editor command','For example, code or zed.',editor)
+        elif n in ('Files','Downloads'):
+            def sort(v):
+                current=tile()
+                if current:current.sort_by(v)
+                else:api.set(prefix+'sort',v)
+            self.choice('Sort by',['Name','Newest','Size'],api.get(prefix+'sort','Name' if n=='Files' else 'Newest'),
+                        sort,'Changing the order clears manual sorting for the open folder.')
+            self.card('Manual order','Drag a row to place it. Your files stay in their original folders.')
+        elif n=='Performance':
+            def arrange(v):
+                items=api.get(prefix+'charts',['CPU','RAM','GPU'])
+                api.set(prefix+'charts',[v]+[a for a in items if a!=v])
+                if tile():tile().arrange()
+            self.choice('First chart',['CPU','RAM','GPU'],api.get(prefix+'charts',['CPU'])[0],arrange)
+            self.device('Power & battery');self.device('Startup apps')
+        elif n in ('Terminal','Packages'):
+            if n=='Terminal':
+                self.card('Command library','Use the widget menu to create a command. Copy your selection to review it before running it.')
+                if tile():
+                    def addCommand():
+                        current=tile()
+                        self.host.close_panel()
+                        if current:current.edit(True)
+                    self.jump('New command',addCommand,'Terminal')
+            else:
+                self.card('Package timeline','Changes compare the two most recent scans for one Python interpreter.')
+                if tile():
+                    def filter(value):
+                        current=tile()
+                        if current and current.changed!=value:current.toggle()
+                    self.card('Changes only','For the current widget session.',Switch(api,'Changes only',tile().changed,filter))
+            def reset():
+                current=tile()
+                if current:
+                    api.set(prefix+current.order_key,[])
+                    current.draw()
+                else:api.set(prefix+'order',[])
+                api.toast('Restored the original order.')
+            if n=='Terminal' or tile():self.jump('Restore list order',reset,'restore')
+        self.section('Workspace')
+        self.jump('Edit sidebar pins',self.host.edit_pins,'pin')
+        self.dest('Widgets','All widgets')
+
+    def pref(self,name,field,value):
+        values=dict(self.api.get(name,{}))
+        values[field]=value
+        self.api.set(name,values)
+
+    def switchPref(self,n,title,field):
+        s=Switch(self.api,title,self.api.get(n,{}).get(field,True),lambda v:self.pref(n,field,v))
+        self.card(title,'',s)
+
+    def browserOptions(self):
+        prefs=self.api.get('Browser',{})
+        def select(title,field,values,default):
+            self.choice(title,values,prefs.get(field,default),lambda v:self.pref('Browser',field,v))
+        default='System default' if backend.DEV else 'Built-in tabs'
+        if prefs.get('browser')=='Ion tabs':prefs=dict(prefs,browser='Built-in tabs')
+        embedded=prefs.get('browser',default)=='Built-in tabs'
+        select('Browser','browser',('Built-in tabs',)+BROWSERS,default)
+        select('Page colors in built-in tabs','scheme',('Dark','System'),'Dark')
+        self.card('Built-in tabs','Reopen the Browser widget after changing the browser. Built-in tabs use a separate local Chromium profile.')
+        select('Search engine','engine',ENGINES,'Brave')
+        self.section('Suggested sites')
+        if embedded:
+            self.card('New tab shortcuts','Edit these links to replace Files, Notes, Calendar and Focus. Remove all links to restore the four widgets.')
+        self.sites=[list(pair) for pair in prefs.get('sites',DEFAULT_SITES)][:6]
+        self.siteBox=QVBoxLayout()
+        self.siteBox.setSpacing(6);self.box.addLayout(self.siteBox)
+        self.showSites()
+        self.section('Horizon')
+        select('Shortcut shape','shape',['Rounded','Circle','Square'],'Circle' if embedded else 'Rounded')
+        for title,field in [('Shortcut labels','labels'),('Horizon landscape','scene'),('Clock and date','clock'),('Resume last visit','resume')]:
+            if field=='clock' and embedded:
+                switch=Switch(self.api,title,prefs.get(field,False),lambda v:self.pref('Browser','clock',v))
+                self.card(title,'',switch)
+            else:self.switchPref('Browser',title,field)
+
+    def showSites(self,focus=None):
+        clear(self.siteBox)
+        self.siteRows=[]
+        for i,(name,url) in enumerate(self.sites):
+            title=stretchLine(name,'Site name')
+            title.setMaxLength(40)
+            addr=stretchLine(url,'Website')
+            addr.setMaxLength(1500)
+            for field in (title,addr):
+                field.setAccessibleName(f'{field.placeholderText()} {i+1}')
+                field.textEdited.connect(lambda text,idx=i:self.updateSite(idx))
+            up=simple('↑',lambda j=i:self.moveSite(j))
+            up.setEnabled(i>0)
+            rm=simple('×',lambda j=i:self.dropSite(j))
+            for b,t in [(up,'Move up'),(rm,'Remove shortcut')]:
+                b.setObjectName('small');b.setFixedSize(30,30)
+                b.setToolTip(t);b.setAccessibleName(t+' '+(name or str(i+1)))
+            line=row(self.siteBox,title,addr,up,rm)
+            line.setStretch(0,2);line.setStretch(1,4)
+            self.siteRows.append((title,addr))
+        buttons=row(self.siteBox)
+        if len(self.sites)<6:
+            def add():
+                self.sites.append(['','']);self.showSites(len(self.sites)-1)
+            buttons.addWidget(simple('+ Add site',add))
+            if self.removed:
+                def undo():
+                    i,site=self.removed
+                    self.removed=None
+                    self.sites.insert(i,site);self.writeSites();self.showSites(i)
+                buttons.addWidget(simple('Undo removal',undo))
+        buttons.addStretch()
+        if focus is not None and 0<=focus<len(self.siteRows):
+            self.siteRows[focus][0].setFocus()
+
+    def updateSite(self,i):
+        title,addr=self.siteRows[i]
+        name,url=title.text().strip(),addr.text().strip()
+        address=url if '://' in url else 'https://'+url
+        valid=bool(Browser.valid(address))
+        if valid:
+            target=urlsplit(address)
+            try:
+                _=target.port
+                valid=bool(not target.username and not target.password and not any(c.isspace() for c in url) and
+                           ('.' in target.hostname or target.hostname=='localhost') and not target.hostname.endswith('.'))
+            except ValueError:valid=False
+        for field,ok,tip in [(title,name,'Enter a site name'),(addr,valid,'Enter a website such as example.com')]:
+            field.setStyleSheet('' if ok else 'border-color:#ed98ad;')
+            field.setToolTip('' if ok else tip)
+        if name and valid:
+            self.sites[i]=[name,url]
+            self.writeSites()
+
+    def writeSites(self):
+        self.pref('Browser','sites',[list(pair) for pair in self.sites if all(pair)])
+
+    def moveSite(self,i):
+        if i:
+            self.sites.insert(i-1,self.sites.pop(i))
+            self.writeSites();self.showSites(i-1)
+
+    def dropSite(self,i):
+        data=self.sites.pop(i)
+        if all(data):self.removed=(i,data)
+        self.writeSites();self.showSites(min(i,len(self.sites)-1))
+
+
+def create(name,api):
+    return Preferences(name,api)
