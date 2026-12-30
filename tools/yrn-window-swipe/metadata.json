@@ -3,8 +3,8 @@
     "KPlugin": {
         "Id": "yrn-window-swipe",
         "Name": "Three-finger window switch",
-        "Description": "Swipe horizontally with three fingers to switch between open windows.",
-        "Version": "1.0",
+        "Description": "Preview and switch open windows with a horizontal three-finger swipe.",
+        "Version": "1.1",
         "EnabledByDefault": false
     },
     "X-Plasma-API": "declarativescript"

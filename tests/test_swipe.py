@@ -10,14 +10,19 @@ qml=(source/'contents/ui/main.qml').read_text()
 handlers=re.findall(r'    SwipeGestureHandler \{([^}]+)\}',qml)
 assert len(handlers)==2
 for handler,direction,step in zip(handlers,['Left','Right'],[1,-1]):
-    for s in ('fingerCount: 3','deviceType: SwipeGestureHandler.Touchpad','direction: SwipeGestureHandler.'+direction,'onActivated: root.step('+str(step)+')'):
+    for s in (f'onProgressChanged: root.drag({step}, progress)',f'onCancelled: root.cancel({step})','fingerCount: 3','deviceType: SwipeGestureHandler.Touchpad','direction: SwipeGestureHandler.'+direction,'onActivated: root.step('+str(step)+')'):
         assert s in handler
 assert 'ShortcutHandler' not in qml
-logic=qml[qml.index('function eligible('):qml.index('    SwipeGestureHandler {')]
+for s in ('Qt.WindowDoesNotAcceptFocus', 'Qt.WindowTransparentForInput', 'transientParent: null', 'color: "#f2dfff"', 'GridView.Contain', 'textFormat: Text.PlainText'):
+    assert s in qml,s
+logic=qml[qml.index('function dismiss('):qml.index('    Timer {',qml.index('function dismiss('))]+qml[qml.index('function eligible('):qml.index('    SwipeGestureHandler {')]
 script="""
+var tiles=[],selection=-1,expectedFocus="",previewDirection=0,area=null
+var Qt={rect:function(x,y,w,h){return [x,y,w,h]}}
+var hide={running:false,stop:function(){this.running=false},restart:function(){this.running=true}}
 var cycleIds=[], previous="", reset={running:false,restart:function(){this.running=true}}
-var Workspace={desktops:[1],currentDesktop:1,currentActivity:"front",isEffectActive:function(){return false},activeWindow:null,stackingOrder:[]}
-function client(index){return {normalWindow:true, wantsInput:true, internalId:String(index),desktops:[1],activities:[],minimized:false}}
+var Workspace={activeScreen:{geometry:{x:-1600,y:100,width:1600,height:900}},desktops:[1],currentDesktop:1,currentActivity:"front",isEffectActive:function(){return false},activeWindow:null,stackingOrder:[]}
+function client(index){return {caption:"App "+index,icon:"App"+index,normalWindow:true, wantsInput:true, internalId:String(index),desktops:[1],activities:[],minimized:false}}
 function expect(cond,explanation){if(!cond)throw new Error(explanation)}
 """ + logic + """
 var n=0
@@ -39,8 +44,19 @@ for(let count=1;count<=14;++count){
             Workspace.stackingOrder=original.slice().reverse()
             reset.running=false
             for(let j=1;j<=count*2;++j){
+                const before=Workspace.activeWindow
+                drag(delta,0.45)
+                expect(Workspace.activeWindow===before,'preview took focus')
+                expect(tiles.length===count && previewDirection===delta && hide.running,'missing preview')
+                expect(area.join(",")==="-1600,100,1600,900",'wrong monitor')
+                const preview=tiles[selection]
+                cancel(-delta)
+                expect(hide.running,'unrelated cancellation')
                 step(delta)
                 const expected=original[(start+j*delta+count*2)%count]
+                expect(preview.id===expected.internalId && preview.title===expected.caption &&
+                       tiles[selection].icon===expected.icon && expectedFocus===expected.internalId,'wrong highlight')
+                expect(previewDirection===0 && hide.running && hide.interval===1050,'missing timeout')
                 expect(Workspace.activeWindow===expected,'wrong target '+start+' '+count+' '+j)
                 Workspace.stackingOrder=Workspace.stackingOrder.filter(c=>c!==expected).concat([expected])
                 ++n
@@ -50,12 +66,19 @@ for(let count=1;count<=14;++count){
 }
 let a=client(1),b=client(2)
 Workspace.stackingOrder=[a,b]; Workspace.activeWindow=b
+dismiss()
+drag(1,0.01)
+expect(!hide.running && !tiles.length,'scroll jitter')
+drag(1,0.4)
+cancel(1)
+expect(!hide.running && tiles.length===0 && selection===-1 && Workspace.activeWindow===b,'cancelled swipe')
+drag(-1,0.4)
 Workspace.desktops=[1,2]
-step(1);expect(Workspace.activeWindow===b,'desktop conflict')
+step(1);expect(!tiles.length && !hide.running && Workspace.activeWindow===b,'desktop conflict')
 Workspace.desktops=[1];Workspace.isEffectActive=function(){return true}
-step(1);expect(Workspace.activeWindow===b,'overview conflict')
+step(1);expect(!tiles.length && !hide.running && Workspace.activeWindow===b,'overview conflict')
 Workspace.isEffectActive=function(){return false}
-b.lockScreen=true;step(1);expect(Workspace.activeWindow===b,'screen lock')
+b.lockScreen=true;step(1);expect(!tiles.length && !hide.running && Workspace.activeWindow===b,'screen lock')
 b.lockScreen=false;a.minimized=true;step(1)
 expect(Workspace.activeWindow===a && !a.minimized,'restore')
 Workspace.stackingOrder=[a];step(-1)
@@ -66,4 +89,4 @@ engine=QJSEngine()
 result=engine.evaluate(script)
 assert not result.isError(),(result.toString(),result.property('lineNumber').toInt())
 assert result.toInt()==4060
-print('PASS',result.toInt(),'three-finger gesture window selections and focus, filter, desktop and removal checks')
+print('PASS',result.toInt(),'three-finger previews and selections with focus, cancellation, timer, monitor and removal checks')

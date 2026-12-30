@@ -1,9 +1,12 @@
 // Three-finger horizontal touchpad swipes. No global key or pointer grab.
 import QtQuick
+import QtQuick.Window
+import org.kde.kirigami as Kirigami
 import org.kde.kwin
 
 Item {
     id: root
+    Component.onCompleted: console.info("YRN Glass swipe preview 1.1 ready")
 
     // Keep the same order between successive swipes so the third app remains
     // reachable even as the compositor raises each newly selected window.
@@ -12,7 +15,194 @@ Item {
     Timer {
         id: reset
         interval: 1450
-        onTriggered: { root.cycleIds = []; root.previous = "" }
+        onTriggered: {
+            if (root.previewDirection) restart()
+            else { root.cycleIds = []; root.previous = "" }
+        }
+    }
+
+    // Snapshot captions and icons. A client can close at any point during
+    // a swipe, so the view never keeps references to compositor windows.
+    property var tiles: []
+    property int selection: -1
+    property int previewDirection: 0
+    property string expectedFocus: ""
+    property rect area: Qt.rect(0, 0, 0, 0)
+
+    function dismiss() {
+        hide.stop()
+        previewDirection = 0
+        expectedFocus = ""
+        selection = -1
+        tiles = []
+    }
+
+    function display(order, live, index, direction, focusId) {
+        const screen = Workspace.activeScreen
+        if (!screen) return
+        const g = screen.geometry
+        area = Qt.rect(g.x, g.y, g.width, g.height)
+        expectedFocus = focusId
+        previewDirection = direction
+        if (tiles.length !== order.length || tiles.some((item, n) =>
+            item.id !== order[n] || item.title !== live.get(order[n]).caption)) {
+            tiles = order.map(id => {
+                const w = live.get(id)
+                return { id: id, title: w.caption || "", icon: w.icon }
+            })
+        }
+        selection = index
+        hide.interval = direction ? 6000 : 1050
+        hide.restart()
+    }
+
+    function drag(direction, progress) {
+        if (progress < 0.05) return
+        if (previewDirection !== direction) step(direction, true)
+        else hide.restart()
+    }
+
+    function cancel(direction) {
+        if (previewDirection === direction) dismiss()
+    }
+
+    Timer {
+        id: hide
+        onTriggered: root.dismiss()
+    }
+
+    Connections {
+        target: Workspace
+        function onWindowActivated(w) {
+            if (root.tiles.length && w && (w.lockScreen ||
+                String(w.internalId) !== root.expectedFocus)) root.dismiss()
+        }
+        function onWindowRemoved(w) {
+            if (w && root.tiles.some(t => t.id === String(w.internalId))) root.dismiss()
+        }
+        function onCurrentDesktopChanged() { root.dismiss() }
+        function onCurrentActivityChanged() { root.dismiss() }
+        function onScreensChanged() { root.dismiss() }
+    }
+
+    // Same Glass geometry as the keyboard switcher. Do not grab focus or
+    // input. The application under the brief confirmation stays usable.
+    property Window surface: Window {
+        transientParent: null
+        id: popup
+        flags: Qt.ToolTip | Qt.BypassWindowManagerHint | Qt.FramelessWindowHint |
+               Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput | Qt.WindowStaysOnTopHint
+        color: "transparent"
+        visible: root.selection >= 0 && root.tiles.length > 0
+        width: panel.columns * grid.cellWidth + 30
+        height: panel.rows * grid.cellHeight + 106
+        x: Math.round(root.area.x + (root.area.width - width) / 2)
+        y: Math.round(root.area.y + (root.area.height - height) / 2)
+        Rectangle {
+            id: panel
+            anchors.fill: parent
+            readonly property int columns: Math.max(1, Math.min(7, Math.max(3, grid.count),
+                Math.floor((root.area.width * 0.93 - 30) / grid.cellWidth)))
+            readonly property int rows: Math.max(1, Math.min(4, Math.ceil(grid.count / columns),
+                Math.floor((root.area.height * 0.88 - 106) / grid.cellHeight)))
+            radius: 28
+            gradient: Gradient {
+                GradientStop { position: 0; color: "#f04b3a64" }
+                GradientStop { position: 1; color: "#f6241c39" }
+            }
+            border.width: 1
+            border.color: "#89759c"
+            Text {
+                x: 20
+                y: 18
+                text: qsTr("Switch windows")
+                color: "#f3e9ff"
+                font.pixelSize: 17
+                font.weight: Font.DemiBold
+                width: parent.width - badge.width - 46
+                elide: Text.ElideRight
+            }
+            Rectangle {
+                id: badge
+                x: parent.width - width - 19
+                y: 16
+                width: hint.implicitWidth + 18
+                height: 27
+                radius: 14
+                color: "#1fd4bfff"
+                Text {
+                    id: hint
+                    anchors.centerIn: parent
+                    text: grid.count > panel.columns * panel.rows
+                        ? (root.selection + 1) + " / " + grid.count : qsTr("3 fingers")
+                    color: "#eadbff"
+                    font.pixelSize: 12
+                }
+            }
+            GridView {
+                id: grid
+                x: Math.round((parent.width - width) / 2)
+                y: 57
+                cellWidth: 102
+                cellHeight: 100
+                width: Math.max(1, Math.min(count, panel.columns)) * cellWidth
+                height: panel.rows * cellHeight
+                clip: true
+                interactive: false
+                highlightMoveDuration: 0
+                model: root.tiles
+                currentIndex: root.selection
+                onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, GridView.Contain)
+                delegate: Item {
+                    id: cell
+                    required property var modelData
+                    required property int index
+                    readonly property bool selected: index === root.selection
+                    width: grid.cellWidth
+                    height: grid.cellHeight
+                    Accessible.name: modelData.title
+                    Accessible.role: Accessible.ListItem
+                    Accessible.selected: selected
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: 4
+                        radius: 20
+                        border.width: cell.selected ? 2 : 0
+                        border.color: "#f2dfff"
+                        color: cell.selected ? "#11362a50" : "transparent"
+                    }
+                    Kirigami.Icon {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: 18
+                        width: 38
+                        height: 38
+                        source: cell.modelData.icon
+                        fallback: "preferences-system-windows"
+                    }
+                    Text {
+                        x: 10
+                        y: 68
+                        width: parent.width - 20
+                        text: cell.modelData.title
+                        textFormat: Text.PlainText
+                        horizontalAlignment: Text.AlignHCenter
+                        elide: Text.ElideRight
+                        color: "#f3e9ff"
+                        font.pixelSize: 12
+                    }
+                }
+            }
+            Text {
+                x: 19
+                y: parent.height - 36
+                width: parent.width - 38
+                color: "#e0d3f4"
+                textFormat: Text.PlainText
+                font.pixelSize: 12
+                elide: Text.ElideMiddle
+                text: root.tiles[root.selection]?.title ?? ""
+            }
+        }
     }
 
     function eligible(w) {
@@ -24,13 +214,13 @@ Item {
         return !w.activities.length || w.activities.indexOf(Workspace.currentActivity) !== -1
     }
 
-    function step(direction) {
+    function step(direction, previewOnly) {
         // Plasma uses this gesture for horizontal desktop navigation when
         // multiple desktops are configured. Leave that mapping alone.
         if (Workspace.desktops.length !== 1 || Workspace.isEffectActive("overview"))
-            return
+            return dismiss()
         const active = Workspace.activeWindow
-        if (active && active.lockScreen) return
+        if (active && active.lockScreen) return dismiss()
         const current = active ? String(active.internalId) : ""
         const order = []
         const live = new Map()
@@ -42,8 +232,8 @@ Item {
             order.push(id)
             live.set(id, w)
         }
-        if (order.length === 0) return
-        if (!reset.running || previous !== current ||
+        if (order.length === 0) return dismiss()
+        if ((!reset.running && !previewDirection) || previous !== current ||
             cycleIds.length !== order.length || cycleIds.some(id => !live.has(id)))
             cycleIds = order
 
@@ -51,7 +241,15 @@ Item {
         const i = pos < 0 ? (direction > 0 ? 0 : cycleIds.length - 1)
                           : (pos + direction + cycleIds.length) % cycleIds.length
         const target = live.get(cycleIds[i])
-        if (target && target !== active) {
+        if (!target) return dismiss()
+        if (previewOnly) {
+            previous = current
+            reset.restart()
+            display(cycleIds, live, i, direction, current)
+            return
+        }
+        display(cycleIds, live, i, 0, cycleIds[i])
+        if (target !== active) {
             previous = cycleIds[i]
             reset.restart()
             if (target.minimized) target.minimized = false
@@ -64,6 +262,8 @@ Item {
         direction: SwipeGestureHandler.Left
         fingerCount: 3
         deviceType: SwipeGestureHandler.Touchpad
+        onProgressChanged: root.drag(1, progress)
+        onCancelled: root.cancel(1)
         onActivated: root.step(1)
     }
     SwipeGestureHandler {
@@ -71,6 +271,8 @@ Item {
         direction: SwipeGestureHandler.Right
         fingerCount: 3
         deviceType: SwipeGestureHandler.Touchpad
+        onProgressChanged: root.drag(-1, progress)
+        onCancelled: root.cancel(-1)
         onActivated: root.step(-1)
     }
 }
