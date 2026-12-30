@@ -4,7 +4,7 @@
         "Id": "yrn-window-swipe",
         "Name": "Three-finger window switch",
         "Description": "Preview and switch open windows with a horizontal three-finger swipe.",
-        "Version": "1.1",
+        "Version": "1.2",
         "EnabledByDefault": false
     },
     "X-Plasma-API": "declarativescript"

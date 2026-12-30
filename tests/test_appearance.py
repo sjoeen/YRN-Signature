@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as root:
     cp=configparser.ConfigParser();cp.read_string(assets['color-schemes/YRNOrbit.colors'].decode())
     assert cp['Colors:View']['BackgroundNormal']=='23,21,33'
     assert cp['Colors:Window']['BackgroundNormal']=='33,28,48'
-    for path in ('kwin/decorations/org.yrn.signature.glass','kwin/tabbox/yrn-glass','plasma/desktoptheme/yrn-orbit'):
+    for path in ('kwin/decorations/org.yrn.signature.glass','kwin/tabbox/yrn-glass-home','plasma/desktoptheme/yrn-orbit'):
         assert json.loads(assets[path+'/metadata.json'])['KPlugin']['Id']==Path(path).name
     assert assets['konsole/YRNGlass.profile'] and assets['konsole/YRNGlass.colorscheme']
     assert json.loads((swipe.SOURCE/'metadata.json').read_bytes())['KPlugin']['Id']==swipe.ID
@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as root:
     values=old.copy()
     def save(k,v):values[k]=v
     def fail(k,v):
-        if v=='yrn-glass':raise RuntimeError('simulated KWin failure')
+        if v=='yrn-glass-home':raise RuntimeError('simulated KWin failure')
         save(k,v)
     def refuse(fn,what):
         try:fn()

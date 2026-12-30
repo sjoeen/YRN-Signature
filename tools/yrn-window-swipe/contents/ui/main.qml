@@ -1,12 +1,15 @@
 // Three-finger horizontal touchpad swipes. No global key or pointer grab.
 import QtQuick
+import QtCore
 import QtQuick.Window
 import org.kde.kirigami as Kirigami
 import org.kde.kwin
 
 Item {
     id: root
-    Component.onCompleted: console.info("YRN Glass swipe preview 1.1 ready")
+    readonly property url logo: StandardPaths.locate(StandardPaths.GenericDataLocation,
+        "ion-workspace/current/assets/workspace.png")
+    Component.onCompleted: console.info("YRN Glass swipe preview 1.2 ready")
 
     // Keep the same order between successive swipes so the third app remains
     // reachable even as the compositor raises each newly selected window.
@@ -37,6 +40,10 @@ Item {
         tiles = []
     }
 
+    function label(w) {
+        return w.objectName === "yrn-signature-home" ? qsTr("Home") : (w.caption || "")
+    }
+
     function display(order, live, index, direction, focusId) {
         const screen = Workspace.activeScreen
         if (!screen) return
@@ -45,10 +52,11 @@ Item {
         expectedFocus = focusId
         previewDirection = direction
         if (tiles.length !== order.length || tiles.some((item, n) =>
-            item.id !== order[n] || item.title !== live.get(order[n]).caption)) {
+            item.id !== order[n] || item.title !== label(live.get(order[n])))) {
             tiles = order.map(id => {
                 const w = live.get(id)
-                return { id: id, title: w.caption || "", icon: w.icon }
+                return { id: id, title: label(w),
+                    icon: w.objectName === "yrn-signature-home" ? (String(logo) ? logo : "user-home") : w.icon }
             })
         }
         selection = index
@@ -87,9 +95,16 @@ Item {
 
     // Same Glass geometry as the keyboard switcher. Do not grab focus or
     // input. The application under the brief confirmation stays usable.
-    property Window surface: Window {
+    // A fresh compositor surface on every opening prevents partial redraws
+    // after cancellation. Consecutive swipes reuse it while it is visible.
+    readonly property bool previewVisible: previewLoader.object?.visible ?? false
+    Instantiator {
+        id: previewLoader
+        active: root.selection >= 0 && root.tiles.length > 0
+        delegate: PreviewSurface {}
+    }
+    component PreviewSurface: Window {
         transientParent: null
-        id: popup
         flags: Qt.ToolTip | Qt.BypassWindowManagerHint | Qt.FramelessWindowHint |
                Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput | Qt.WindowStaysOnTopHint
         color: "transparent"
@@ -207,7 +222,7 @@ Item {
 
     function eligible(w) {
         if (!w || w.deleted || w.specialWindow || w.popupWindow ||
-            w.skipSwitcher || w.skipTaskbar || !w.wantsInput ||
+            w.skipSwitcher || (w.skipTaskbar && w.objectName !== "yrn-signature-home") || !w.wantsInput ||
             !(w.normalWindow || w.dialog)) return false
         if (!w.onAllDesktops && w.desktops.indexOf(Workspace.currentDesktop) === -1)
             return false
@@ -225,13 +240,16 @@ Item {
         const order = []
         const live = new Map()
         const stack = Workspace.stackingOrder
+        let homeId = ""
         for (let i = stack.length - 1; i >= 0; --i) {
             const w = stack[i]
             if (!eligible(w)) continue
             const id = String(w.internalId)
-            order.push(id)
+            if (w.objectName === "yrn-signature-home") homeId = id
+            else order.push(id)
             live.set(id, w)
         }
+        if (homeId) order.push(homeId)
         if (order.length === 0) return dismiss()
         if ((!reset.running && !previewDirection) || previous !== current ||
             cycleIds.length !== order.length || cycleIds.some(id => !live.has(id)))
@@ -255,6 +273,8 @@ Item {
             if (target.minimized) target.minimized = false
             Workspace.activeWindow = target
         }
+        if (homeId && cycleIds[i] === homeId && Workspace.activeWindow === target)
+            target.objectName = "yrn-signature-home-reveal"
     }
 
     SwipeGestureHandler {

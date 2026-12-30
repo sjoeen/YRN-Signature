@@ -2,10 +2,10 @@
     "KPackageStructure": "KWin/WindowSwitcher",
     "KPlugin": {
         "Name": "YRN Glass",
-        "Description": "A translucent violet grid of open windows",
-        "Id": "yrn-glass",
+        "Description": "A translucent violet grid of open windows and Home",
+        "Id": "yrn-glass-home",
         "Icon": "preferences-system-windows-switcher-big-icons",
         "License": "GPL-2.0-or-later",
-        "Version": "1.0"
+        "Version": "1.1"
     }
 }

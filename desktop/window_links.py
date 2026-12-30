@@ -96,7 +96,64 @@ const output = function() {
     }
     callDBus(ION_BUS, ION_PATH, "org.ionworkspace.WindowObserver", "Status", JSON.stringify(rows));
 };
+// Only the workspace process may contribute a Home tile. Its interactive
+// bottom layer is distinct from its top-level controls and regular clients.
+const homeName = "yrn-signature-home";
+let tucked = [];
+function appOnScreen(w, home) {
+    if (!w || w.deleted || w.specialWindow || w.popupWindow || w.skipTaskbar ||
+        w.skipSwitcher || !w.normalWindow || w.pid === ION_PID || !w.wantsInput ||
+        w.output !== home.output) return false;
+    return (w.onAllDesktops || w.desktops.indexOf(workspace.currentDesktop) !== -1) &&
+        (!w.activities.length || w.activities.indexOf(workspace.currentActivity) !== -1);
+}
+function offerHome(w) {
+    if (w.pid !== ION_PID || !w.normalWindow || !w.wantsInput ||
+        w.objectName === homeName) return;
+    // A native child (for example a WebEngine surface) can make Qt
+    // recreate the top level as an ordinary, titled Wayland window.
+    const layer = w.layer === 1 && w.skipTaskbar && !w.caption;
+    const regular = String(w.desktopFileName) === "ion-workspace" &&
+                    w.caption === "Workspace";
+    if (!layer && !regular) return;
+    w.objectName = homeName;
+    if (regular) {
+        w.skipTaskbar = true;
+        w.keepBelow = true;
+    }
+    w.skipSwitcher = false;
+    // Clicking an exposed widget must never minimize the user's applications.
+    // Only explicit switcher selections request a reveal on our own surface.
+    w.objectNameChanged.connect(function() {
+        if (w.objectName !== homeName + "-reveal") return;
+        w.objectName = homeName;
+        if (!w.active) return;
+        for (const client of workspace.stackingOrder) {
+            if (!appOnScreen(client, w) || client.minimized || !client.minimizable) continue;
+            client.minimized = true;
+            if (client.minimized) tucked.push(String(client.internalId));
+        }
+    });
+}
+function restoreFromHome(w) {
+    if (!tucked.length || !w || w.specialWindow || w.skipTaskbar ||
+        w.skipSwitcher || !w.normalWindow || w.pid === ION_PID) return;
+    const ids = tucked;
+    tucked = [];
+    const clients = workspace.windowList();
+    for (const id of ids) {
+        const c = clients.find(item => String(item.internalId) === id);
+        if (c && !c.deleted && c.minimized) c.minimized = false;
+    }
+    if (!w.deleted && workspace.activeWindow !== w) workspace.activeWindow = w;
+}
+workspace.windowActivated.connect(restoreFromHome);
 const watch = function(w) {
+    offerHome(w);
+    if (w.pid === ION_PID) {
+        w.desktopFileNameChanged.connect(function() { offerHome(w); });
+        w.captionChanged.connect(function() { offerHome(w); });
+    }
     if (!w.normalWindow && !w.dialog) return;
     for (const signal of [w.captionChanged,w.minimizedChanged,w.desktopFileNameChanged,
                           w.windowClassChanged,w.skipTaskbarChanged]) {

@@ -20,7 +20,8 @@ BACKUP=STATE/'initial.json'
 KEYS={
     'kwinrc/org.kde.kdecoration2/library':'org.kde.kwin.aurorae',
     'kwinrc/org.kde.kdecoration2/theme':'org.yrn.signature.glass',
-    'kwinrc/TabBox/LayoutName':'yrn-glass',
+    'kwinrc/TabBox/DelayTime':'0',
+    'kwinrc/TabBox/LayoutName':'yrn-glass-home',
     **{'Workspacerc/Desktop Entry/'+name:'YRNGlass.profile' for name in
         ('DefaultProfile','LightThemeProfile','DarkThemeProfile')},
     **{name+'/settings.ini/Settings/gtk-application-prefer-dark-theme':'true' for name in
@@ -122,7 +123,7 @@ def restore():
             path.unlink()
         dirs.add(path.parent)
     for directory in sorted(dirs,key=lambda d:-len(d.parts)):
-        while directory in [DATA/'kwin/decorations/org.yrn.signature.glass',DATA/'kwin/tabbox/yrn-glass',
+        while directory in [DATA/'kwin/decorations/org.yrn.signature.glass',DATA/'kwin/tabbox/yrn-glass-home',
                             DATA/'plasma/desktoptheme/yrn-orbit'] or directory.name in ('ui','contents'):
             try:directory.rmdir()
             except OSError:break
@@ -151,7 +152,7 @@ def apply():
     for name in assets:
         dest=path_for(name)
         if dest.exists():raise RuntimeError('Asset already exists '+str(dest))
-    for rel in ('kwin/decorations/org.yrn.signature.glass','kwin/tabbox/yrn-glass','plasma/desktoptheme/yrn-orbit'):
+    for rel in ('kwin/decorations/org.yrn.signature.glass','kwin/tabbox/yrn-glass-home','plasma/desktoptheme/yrn-orbit'):
         if path_for(rel).exists():raise RuntimeError('Existing package '+rel)
     old=report()
     if MISSING in (old[PALETTE],old[PLASMA]):raise RuntimeError('Unrecognized original Plasma appearance')

@@ -55,11 +55,17 @@ def wait_loaded(manager, expected):
 
 def load(bus, manager):
     if not manager.isScriptLoaded(ID):
-        handle = manager.loadDeclarativeScript(str(TARGET / MAIN), ID, signature='ss')
-        if handle < 0:
-            raise RuntimeError('KWin rejected the script.')
-        script = bus.get_object('org.kde.KWin', '/Scripting/Script' + str(handle))
-        script.run(dbus_interface='org.kde.kwin.Script')
+        # KWin keeps QML components cached by URL across script unloads.
+        # A unique URL loads this exact version on a live upgrade. The next
+        # login still uses the managed package's standard contents/ui path.
+        with tempfile.TemporaryDirectory(dir=TARGET.parent) as tmp:
+            entry = Path(tmp) / 'main.qml'
+            entry.write_bytes((TARGET / MAIN).read_bytes())
+            handle = manager.loadDeclarativeScript(str(entry), ID, signature='ss')
+            if handle < 0:
+                raise RuntimeError('KWin rejected the script.')
+            script = bus.get_object('org.kde.KWin', '/Scripting/Script' + str(handle))
+            script.run(dbus_interface='org.kde.kwin.Script')
     wait_loaded(manager, True)
 
 

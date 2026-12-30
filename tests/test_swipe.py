@@ -17,6 +17,8 @@ for s in ('Qt.WindowDoesNotAcceptFocus', 'Qt.WindowTransparentForInput', 'transi
     assert s in qml,s
 logic=qml[qml.index('function dismiss('):qml.index('    Timer {',qml.index('function dismiss('))]+qml[qml.index('function eligible('):qml.index('    SwipeGestureHandler {')]
 script="""
+function qsTr(text){return text}
+var logo='file:///logo.png'
 var tiles=[],selection=-1,expectedFocus="",previewDirection=0,area=null
 var Qt={rect:function(x,y,w,h){return [x,y,w,h]}}
 var hide={running:false,stop:function(){this.running=false},restart:function(){this.running=true}}
@@ -83,10 +85,26 @@ b.lockScreen=false;a.minimized=true;step(1)
 expect(Workspace.activeWindow===a && !a.minimized,'restore')
 Workspace.stackingOrder=[a];step(-1)
 expect(Workspace.activeWindow===a,'removed client')
+let home=client(17)
+home.skipTaskbar=true
+home.objectName='yrn-signature-home'
+home.caption=''
+Workspace.stackingOrder=[home,b,a]
+Workspace.activeWindow=a
+reset.running=false
+drag(-1,0.32)
+expect(tiles[selection].title==='Home' && tiles[selection].icon===logo && Workspace.activeWindow===a,'Home tile')
+cancel(-1)
+expect(Workspace.activeWindow===a && home.objectName==='yrn-signature-home','Home cancel')
+step(-1)
+expect(Workspace.activeWindow===home && home.objectName==='yrn-signature-home-reveal','Home activate')
+home.objectName='yrn-signature-home'
+step(1)
+expect(Workspace.activeWindow===a,'Return from Home')
 n
 """
 engine=QJSEngine()
 result=engine.evaluate(script)
 assert not result.isError(),(result.toString(),result.property('lineNumber').toInt())
 assert result.toInt()==4060
-print('PASS',result.toInt(),'three-finger previews and selections with focus, cancellation, timer, monitor and removal checks')
+print('PASS',result.toInt(),'three-finger previews and selections with focus, cancellation, timer, monitor and removal checks plus Home and return')

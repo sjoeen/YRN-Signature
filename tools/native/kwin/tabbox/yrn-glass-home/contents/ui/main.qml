@@ -1,11 +1,33 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import QtQuick
+import QtCore
 import org.kde.kwin as KWin
 import org.kde.plasma.core as PlasmaCore
 import org.kde.kirigami as Kirigami
 
 KWin.TabBoxSwitcher {
     id: switcher
+    readonly property url logo: StandardPaths.locate(StandardPaths.GenericDataLocation,
+        "ion-workspace/current/assets/workspace.png")
+    property string homeId: ""
+    property string startedOn: ""
+    onVisibleChanged: {
+        if (visible) {
+            const home = KWin.Workspace.stackingOrder.find(w => w.objectName === "yrn-signature-home")
+            homeId = String(home?.internalId ?? "")
+            startedOn = String(KWin.Workspace.activeWindow?.internalId ?? "")
+        } else {
+            // KWin first dismisses the grid, then activates the chosen window.
+            // Escape leaves focus unchanged and must leave all apps visible.
+            const before = startedOn
+            Qt.callLater(function() {
+                const w = KWin.Workspace.activeWindow
+                if (!switcher.visible && w && w.objectName === "yrn-signature-home" &&
+                    String(w.internalId) !== before)
+                    w.objectName = "yrn-signature-home-reveal"
+            })
+        }
+    }
     // Give each Alt+Tab cycle a complete new surface. Cached Plasma dialogs
     // can expose unpainted regions in a nested software compositor.
     currentIndex: (loader.object as GlassDialog)?.selectedIndex ?? currentIndex
@@ -90,7 +112,8 @@ KWin.TabBoxSwitcher {
                 }
                 delegate: MouseArea {
                     id: cell
-                    readonly property string title: model.caption || ""
+                    readonly property bool home: !!switcher.homeId && switcher.homeId === String(model.windowId)
+                    readonly property string title: home ? qsTr("Home") : (model.caption || "")
                     readonly property bool selected: GridView.isCurrentItem
                     width: grid.cellWidth
                     height: grid.cellHeight
@@ -116,7 +139,7 @@ KWin.TabBoxSwitcher {
                         y: 18
                         width: 38
                         height: 38
-                        source: model.icon
+                        source: cell.home ? (String(switcher.logo) ? switcher.logo : "user-home") : model.icon
                         fallback: "preferences-system-windows"
                     }
                     Text {
@@ -141,6 +164,7 @@ KWin.TabBoxSwitcher {
                 font.pixelSize: 12
                 elide: Text.ElideMiddle
                 text: !grid.count ? qsTr("No open windows")
+                    : grid.currentItem?.home ? qsTr("Release Alt to show Home")
                     : (grid.currentItem?.title.length ?? 0) > 10 ? grid.currentItem.title
                     : qsTr("Release Alt to switch. Esc cancels.")
             }
