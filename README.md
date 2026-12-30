@@ -33,14 +33,16 @@ A saved group remembers the app IDs, order and selected position. When several w
 
 ### Native controls
 
-- **Desktop controls** bring audio, brightness, network, Bluetooth and app switching into a single overlay.
+- **Desktop controls** bring audio, brightness, network, Bluetooth and app switching into a compact panel. Other windows stay interactive while it’s open.
 - **Screenshots** support rectangle, freehand, window and full-screen capture through Qt and KDE Spectacle.
 - **Window previews** use the KDE portal and PipeWire. Choose a window to share and dismiss the preview to stop it.
 - **Offline dictation** uses Whisper locally. Review the transcript before sending it.
 
-| Widget controls | Screenshot toolbar |
+The [interactive design chooser](docs/choose.html) includes five visual styles. [Orbit, Glass and Bloom](docs/appearance.md) describes the selected palette, window controls, terminal and live charts.
+
+| Bloom performance widget | Glass power options |
 | --- | --- |
-| ![One capsule with settings, maximize and close](docs/images/capsule.png) | ![Four screenshot modes and cancel](docs/images/tools.png) |
+| ![CPU history with sample memory, GPU clock and temperature readings](docs/images/bloom.png) | ![Sleep, restart, shut down, log out and cancel controls](docs/images/power.png) |
 
 ## Try it in a window
 
@@ -62,6 +64,8 @@ The [machine integration scripts](tools/) target an existing custom Plasma insta
 | Open apps | <kbd>Ctrl</kbd> + <kbd>K</kbd> |
 | Toggle the sidebar | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>S</kbd> |
 | Duplicate a widget | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>D</kbd> or middle-click its pin |
+| Switch windows | <kbd>Alt</kbd> + <kbd>Tab</kbd> or swipe horizontally with three fingers on a single desktop |
+| Open power options with the workspace focused | <kbd>Alt</kbd> + <kbd>F4</kbd> |
 | Switch layouts | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>L</kbd> |
 | Switch tabs in a compatible external app | <kbd>Ctrl</kbd> + wheel over its window card |
 | Open controls globally in a configured session | <kbd>Meta</kbd> + <kbd>Space</kbd> |
@@ -75,4 +79,4 @@ The desktop shortcuts require focus. Window sizing depends on the app. External 
 bash tests/run.sh
 ```
 
-The runner copies the source and tests into a temporary directory, uses Qt’s offscreen platform and disconnects the test processes from the live D-Bus session. The suite exercises the desktop, duplicate widgets, keyboard navigation, grouped windows, screenshot selection, alerts and simulated system controls. Hardware, account sign-in and real compositor permissions require separate checks.
+The full test suite also needs a Plasma desktop installation with System Settings and Konsole for its module and embedded shell checks. The runner copies the source and tests into a temporary directory, uses Qt’s offscreen platform and disconnects the test processes from the live D-Bus session. The suite exercises the desktop, duplicate widgets, keyboard navigation, grouped windows, screenshot selection, alerts and simulated system controls. Hardware, account sign-in and real compositor permissions require separate checks.

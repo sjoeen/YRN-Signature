@@ -1,0 +1,41 @@
+# Orbit, Glass and Bloom
+
+The [design slider](choose.html) opens on the selected mix. Use **Reset mix** to compare whole themes or **Your mix** to recover this selection. The preview stays local and does not install anything.
+
+| Component | Selection | How to use it |
+| --- | --- | --- |
+| Palette and notifications | Orbit | Plasma supplies notification content and actions. The theme colors its surfaces and controls. |
+| Window controls | Glass | KWin supplies the application menu, minimize, maximize or restore, and close buttons on server-decorated windows. |
+| Desktop controls | Glass | Press Meta+Space. The panel leaves other windows interactive. Click a panel control to return keyboard focus. |
+| Performance | Bloom | Choose a graph or use the menu to see application and power readings. Gaps mean sample data was unavailable. |
+| Terminal | Glass | Each instance has an independent shell. The header menu opens saved commands. Paste still requires Enter. |
+| Alt+Tab | Glass | Hold Alt to browse, then release to switch. Escape cancels. Three-finger horizontal swipes switch recent windows on a single virtual desktop. |
+| Alt+F4 | Glass | On the workspace, choose an action and confirm. With a normal application focused, its own close and save handling applies. |
+
+## Install order on this Kubuntu setup
+
+The native integration is opt-in and per-user. Use KDE Plasma 6.7 with Wayland, KWin, Plasma audio, PowerDevil, the Konsole part and distribution PyQt6. Review the tools in this repository before applying them. Save any in-progress widget work before restarting the workspace.
+
+When upgrading, stop the managed workspace first so that KWin can remove its session-only window listener. Register the persistent swipe script **before** starting the workspace. KWin can otherwise reuse a live script number after removing a lower-numbered script. On this laptop, loading the swipe plugin first gave it slot 0 and the listener slot 1.
+
+From the repository root, with the workspace stopped, the per-user steps are
+
+```sh
+/usr/bin/python3 -B tools/appearance.py apply
+/usr/bin/python3 -B tools/swipe.py apply
+/usr/bin/python3 -B tools/quiet_levels.py apply
+/usr/bin/python3 -B tools/deploy.py
+```
+
+The installer checks managed launchers, creates a backup, stages the desktop and restarts only the workspace. Allow a few seconds for KWin and Qt to settle. Check both registrations.
+
+```sh
+/usr/bin/python3 -B tools/appearance.py verify
+/usr/bin/python3 -B tools/swipe.py status
+/usr/bin/python3 -B tools/quiet_levels.py status
+qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.isScriptLoaded ion-workspace-window-list-v1
+```
+
+Expect an active verified swipe script, quiet volume indicators, four managed brightness bindings and a final true result. To revert these three native integrations, run the tools in reverse order with `restore` and restart the workspace. The full rollback script also undoes older panel, screenshot, pointer and scrolling changes.
+
+The dark preference is advertised through KDE, GTK and the desktop portal. Apps that draw their own title bars and web content can choose different colors and controls. Native OS indicators for microphone and speaker mute remain available. Nothing here changes audio processing, disk partitions or boot configuration.
