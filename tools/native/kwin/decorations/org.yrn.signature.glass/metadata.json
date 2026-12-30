@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "KWin/Decoration",
+    "KPlugin": {
+        "Id": "org.yrn.signature.glass",
+        "Name": "YRN Signature · Glass",
+        "Description": "Native dark violet title bars for KDE Plasma",
+        "Version": "1.0",
+        "Authors": [
+            {
+                "Name": "YRN Signature"
+            }
+        ]
+    }
+}
