@@ -24,6 +24,8 @@ def _restyle(source, target, names, css):
         entries=old.namelist()
         if len(entries)!=len(set(entries)) or 'index.html' not in entries:
             raise ValueError('Unexpected Spotify asset layout.')
+        if not set(names).issubset(entries):
+            raise ValueError('Missing Spotify stylesheet.')
         if any(re.search(r'(^|/)(?:signature|integrity|checksum)(?:\.|$)',n,re.I) for n in entries):
             raise ValueError('Unexpected Spotify integrity metadata.')
         index=old.read('index.html')

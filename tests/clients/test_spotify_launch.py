@@ -114,6 +114,18 @@ with tempfile.TemporaryDirectory(dir=here) as root:
             refuse(lambda:runner.themed(),RuntimeError)
         assert not list(cache.glob('.prepare-*'))
         print('PASS changed cache refusal, untouched fallback, failed-build cleanup, mid-build update guard')
+        for letter,missing in zip('DEF', ('xpui-snapshot.css','pip-mini-player-snapshot.css','login.css')):
+            live[0]=create_app(letter*64)
+            archive,names=next((a,n) for a,n in style.STYLES.items() if missing in n)
+            with ZipFile(live[0]/'files'/style.APPS/archive,'w') as z:
+                z.writestr('index.html','<link href="'+names[0]+'">')
+                for name in names:
+                    if name!=missing:z.writestr(name,':root {--background-base:#000}')
+            refuse(lambda:runner.main(['--prepare']),ValueError)
+            runner.main(uris)
+            assert launched[-1]==[arg for arg in launched[1] if not arg.startswith('--app-path=')]
+            assert not list(cache.glob('.prepare-*'))
+        print('PASS missing main, mini-player or login stylesheet keeps the original launcher and links')
         cache.rename(cache.parent/'renamed')
         cache.symlink_to('renamed',target_is_directory=True)
         refuse(lambda:runner.themed(),ValueError)
