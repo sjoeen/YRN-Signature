@@ -35,7 +35,7 @@ class Panels:
         v=QVBoxLayout(self.panel);v.setContentsMargins(9,3,9,11);v.setSpacing(7)
         v.addWidget(Header(self.panel,self,name,True))
         box=QVBoxLayout();box.setContentsMargins(10,0,10,6);box.setSpacing(9);v.addLayout(box,1)
-        self.modal.show();self.modal.raise_();self.tint.raise_()
+        self.modal.show();self.modal.raise_()
         self.panel.setFocusPolicy(Qt.FocusPolicy.ClickFocus);self.panel.setFocus()
         if self.motion:
             r=self.panel.geometry();animate(self.panel,b'geometry',r.translated(0,20),r,210)
@@ -153,7 +153,7 @@ class Panels:
         self.modal.setStyleSheet('#shade{background:rgba(9,6,18,58)}')
         self.panel=QuickSwitch(self,presets,use,save,message)
         self.place_panel()
-        self.modal.show();self.modal.raise_();self.tint.raise_()
+        self.modal.show();self.modal.raise_()
         self.panel.initial.setFocus()
         if self.motion:
             end=self.panel.pos()

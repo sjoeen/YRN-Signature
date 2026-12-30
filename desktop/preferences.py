@@ -335,7 +335,28 @@ class Preferences(QWidget):
         return self.jump(title or name,lambda:self.navigate(name),name if name!='Home' else 'workspace')
 
     def device(self,t):
-        return self.jump(t,lambda:self.api.rpc('systemSettings',{'topic':t}),system=True)
+        def finished(message,error):
+            if sip.isdeleted(button) or not button.isVisible():return
+            if error or t=='Storage':
+                self.api.toast(error or message)
+        button=self.jump(t,lambda:self.api.rpc('systemSettings',{'topic':t},finished),system=True)
+        if 'kde' in os.environ.get('XDG_CURRENT_DESKTOP','').lower():
+            details={'Privacy':'Review recent file history','Microphone':'Select and adjust audio input devices',
+                     'Camera':'How to manage camera access','Location':'How to manage location access',
+                     'Storage':'Check disk usage','Sign-in options':'Configure the login screen'}
+            if t in details:
+                button.setToolTip(details[t])
+                button.setAccessibleDescription(details[t])
+        return button
+
+    def appControls(self):
+        host=self.host
+        self.api.launch('Performance')
+        key=getattr(host,'current','')
+        if key.partition('#')[0]!='Performance':return
+        body=getattr(host.tiles.get(key),'body',None)
+        page=getattr(body,'page',None)
+        if page is not None:page.setCurrentText('Applications')
 
     def card(self,name,detail='',control=None):
         pane=QFrame();pane.setObjectName('option')
@@ -360,11 +381,12 @@ class Preferences(QWidget):
 
     def results(self):
         matches=[]
-        extra={'System':'red light tint strength night display brightness alerts previews do not disturb',
+        extra={'Home':'keyboard shortcuts custom sidebar pins desktop controls layouts',
+               'System':'red light tint strength night display brightness alerts previews do not disturb',
                'Accessibility':'motion animation effects transition replay reduced',
                'Personalization':'theme background clean start wallpaper purple panels pins layout free startup',
                'Apps':'app switches pins startup',
-               'Browser':'website links search engine default browser brave google duckduckgo suggestions horizon clock history',
+               'Browser':'website links shortcuts search engine default browser brave google duckduckgo suggestions horizon clock history',
                'GitHub':'workbench repository github folder private editor projects',
                'J.A.R.V.I.S':'jarvis chat voice assistant codex claude microphone',
                'Spotify':'music tempo vinyl record snow',
@@ -389,25 +411,26 @@ class Preferences(QWidget):
         else:self.card('No settings found','Try “red light”, “browser” or “Wi-Fi”.')
 
     def red(self):
-        self.toggle('Red light','tint',False,'Apply a warmer tint to the desktop.')
+        from night_control import NightBinding
+        switch=Switch(self.api,'Red light',False,lambda _:None)
+        self.card('Red light','Checking Night Light…',switch)
         slider=QSlider(Qt.Orientation.Horizontal);slider.setRange(1,60)
         slider.setAccessibleName('Red light strength')
-        slider.setValue(int(self.api.get('strength',20)))
+        try:slider.setValue(int(self.api.get('strength',20)))
+        except (TypeError,ValueError,OverflowError):slider.setValue(20)
         slider.setMinimumWidth(76);slider.setMaximumWidth(155)
         panel=QWidget();bar=QHBoxLayout(panel);bar.setContentsMargins(0,0,0,0)
         value=label(f'{slider.value()}%','caption');value.setFixedWidth(35)
         bar.addWidget(slider);bar.addWidget(value)
-        def adjust(v):
-            self.api.set('strength',v);value.setText(f'{v}%')
-        slider.valueChanged.connect(adjust)
         self.card('Strength','',panel)
+        NightBinding(self.api,switch,slider,value)
 
     def alerts(self,n=None):
-        self.toggle('Do not disturb','dnd',False,'Keep notifications in the center without banners.')
+        self.toggle('Do not disturb','dnd',False,'Mute workspace banners. Use Quiet in desktop controls for Plasma alerts.')
         def preview(enabled):
             self.api.set('previews',enabled)
             if hasattr(self.host,'update_alerts'):self.host.update_alerts()
-        self.card('Show previews','Include message text in new notifications.',
+        self.card('Show previews','Include message text in workspace alerts.',
                   Switch(self.api,'Show previews',self.api.get('previews',True),preview))
         self.jump('Notification center',self.host.show_alerts,'alerts')
         if n:self.jump('Open '+n,lambda:self.api.launch(n),n)
@@ -453,7 +476,7 @@ class Preferences(QWidget):
             self.jump('Edit sidebar pins',host.edit_pins,'pin')
         elif n=='Apps':
             self.jump('Edit sidebar pins',host.edit_pins,'pin')
-            self.jump('App switches and startup',lambda:self.api.launch('Performance'),'Performance')
+            self.jump('App switches and startup',self.appControls,'Performance')
         elif n=='Widgets':
             for name in WIDGETS:self.dest(name,name+'    ·    '+APPS[name].get('design',''))
         elif n=='Accessibility':
@@ -516,13 +539,17 @@ class Preferences(QWidget):
             base.setMaximumWidth(275)
             def folder():
                 value=base.text().strip()
-                if value and (value.startswith('~/') or value.startswith('/')) and '..' not in Path(value).parts and (
-                        value.startswith('~/') or Path(value).is_relative_to(Path.home())):
-                    if value!=api.get(prefix+'base','~/Projects'):
-                        api.set(prefix+'base',value)
-                else:
+                try:
+                    if not (value.startswith('~/') or Path(value).is_absolute()) or '..' in Path(value).parts:
+                        raise ValueError
+                    target=backend.inside(value)
+                    if target.exists() and not target.is_dir():raise ValueError
+                except (ValueError,OSError,RuntimeError):
                     api.toast('Use a folder inside your home directory.')
                     base.setText(api.get(prefix+'base','~/Projects'))
+                    return
+                if value!=api.get(prefix+'base','~/Projects'):
+                    api.set(prefix+'base',value)
             base.editingFinished.connect(folder)
             self.card('Repository folder','Inside your home directory.',base)
             self.choice('New repository visibility',['private','public'],api.get(prefix+'visibility','private'),
@@ -592,11 +619,18 @@ class Preferences(QWidget):
     def browserOptions(self):
         prefs=self.api.get('Browser',{})
         def select(title,field,values,default):
-            self.choice(title,values,prefs.get(field,default),lambda v:self.pref('Browser',field,v))
+            return self.choice(title,values,prefs.get(field,default),lambda v:self.pref('Browser',field,v))
         default='System default' if backend.DEV else 'Built-in tabs'
         if prefs.get('browser')=='Ion tabs':prefs=dict(prefs,browser='Built-in tabs')
         embedded=prefs.get('browser',default)=='Built-in tabs'
-        select('Browser','browser',('Built-in tabs',)+BROWSERS,default)
+        chooser=select('Browser','browser',('Built-in tabs',)+BROWSERS,default)
+        if not backend.DEV and not backend.WIN:
+            for name,program in backend.BROWSERS.items():
+                idx=chooser.findText(name)
+                if idx>=0 and not backend.binary(program,name.lower()):
+                    item=chooser.model().item(idx)
+                    item.setEnabled(False)
+                    item.setToolTip(name+' is unavailable on PATH.')
         select('Page colors in built-in tabs','scheme',('Dark','System'),'Dark')
         self.card('Built-in tabs','Reopen the Browser widget after changing the browser. Built-in tabs use a separate local Chromium profile.')
         select('Search engine','engine',ENGINES,'Brave')

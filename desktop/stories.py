@@ -284,7 +284,7 @@ class StoryShelf(QWidget):
         height=164+(len(page)-1)*9
         y=trim(anchor.y()+anchor.height()//2-height//2,4,h.height()-height-4)
         self.setGeometry(53,y,211+174*(len(page)-1),height)
-        self.show();self.raise_();h.tint.raise_();anchor.update()
+        self.show();self.raise_();anchor.update()
         if keyboard:self.cards[0].setFocus()
         elif h.motion:animate(self,b'pos',QPoint(45,y+3),QPoint(53,y),140)
     def step(self,delta):

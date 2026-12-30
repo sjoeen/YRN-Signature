@@ -274,13 +274,12 @@ class Desktop(Workspace,Panels,QWidget):
         self.status.setStyleSheet('background:#352d49;border:1px solid #695985;border-radius:13px;padding:9px 16px')
         self.status.hide();self.timer=QTimer(self);self.timer.setSingleShot(True);self.timer.timeout.connect(self.status.hide)
         self.restore=simple('Restore widgets',self.hide_tiles,primary=True);self.restore.setParent(self)
-        self.tint=QWidget(self);self.tint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.start_links()
         self.shelf=StoryShelf(self)
         self.deskTime=DeskTime(self)
         self.indicator=RailStatus(self)
         self.center=ControlCenter(self)
-        self.redraw_rail();self.changed('tint')
+        self.redraw_rail()
         api.changed.connect(self.changed)
         self.poll=QTimer(self);self.poll.timeout.connect(self.take_notifications);self.poll.start(1650)
         q=QApplication.instance();q.installEventFilter(self)
@@ -294,9 +293,7 @@ class Desktop(Workspace,Panels,QWidget):
         if key in ('clearRail','floatingRail'):
             self.indicator.update()
             for b in self.buttons:b.update()
-        if key in ('plain','tint','strength'):
-            self.tint.setStyleSheet('background:rgba(255,62,12,%d)'%int(self.api.get('strength',20)*2.55))
-            self.tint.setVisible(bool(self.api.get('tint',False)));self.tint.raise_();self.update()
+        if key=='plain':self.update()
     def eventFilter(self,obj,e):
         if self.shelf.isVisible():
             if e.type()==QEvent.Type.KeyPress and e.key()==Key.Key_Escape:
@@ -418,7 +415,7 @@ class Desktop(Workspace,Panels,QWidget):
             for b in self.buttons:
                 if b.pin and b.name==n:b.setFocus();break
     def resizeEvent(self,e):
-        self.tint.setGeometry(self.rect());self.resize_workspace()
+        self.resize_workspace()
         if self.panel:self.place_panel()
         if not self.center.shell and self.center.isVisible():self.center.setGeometry(self.rect())
     def toast(self,msg):
@@ -531,7 +528,6 @@ class Desktop(Workspace,Panels,QWidget):
             else:tile.setGeometry(r)
             tile.edges()
         for g,(_,__,r) in zip(self.dividers,spaces):g.setGeometry(r);g.show();g.raise_()
-        self.tint.raise_()
     def open(self,name,tile=False):
         self.close_panel()
         if name not in APPS:return

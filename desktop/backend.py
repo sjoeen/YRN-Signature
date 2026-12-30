@@ -355,23 +355,38 @@ KDE_MODULES={
     'Users':('kcm_users',),'Online accounts':('kcm_kaccounts',),
     'Date & time':('kcm_clock',),'Language & region':('kcm_regionandlang',),
     'Typing':('kcm_keyboard',),'Accessibility settings':('kcm_access',),
-    'Screen lock':('kcm_screenlocker',),
+    'Screen lock':('kcm_screenlocker',),'Sign-in options':('kcm_sddm','kcm_users'),
+    'Microphone':('kcm_pulseaudio',),'Privacy':('kcm_recentFiles',),
+    'Software updates':('kcm_updates',),
 }
 
 def kde_settings(exe,topic):
-    # Module IDs vary by Plasma version. Ignore the translated descriptions.
+    # Never send an unavailable shortcut to the unrelated System Settings home.
+    if topic=='Storage':
+        viewer=binary('kdf','filelight')
+        if viewer:launch(viewer)
+        else:
+            space=shutil.disk_usage(HOME)
+            return f'Home storage · {space.free/2**30:.1f} GiB free of {space.total/2**30:.1f} GiB'
+        return 'Opening storage'
+    if topic in ('Camera','Location'):
+        raise ValueError(topic+' access is managed in each app or browser’s site permissions.')
     candidates=KDE_MODULES.get(topic,())
     if candidates:
         try:
             rows=run(exe,'--list',timeout=3).splitlines()
             available={row.split()[0] for row in rows if row.strip()}
         except (OSError,ValueError,sp.TimeoutExpired):available=set()
+        # KWin can omit its plug-ins from --list outside an active compositor.
+        if topic=='Multitasking' and Path('/usr/share/applications/kcm_kwintabbox.desktop').is_file():
+            available.add('kcm_kwintabbox')
         for module in candidates:
             if module in available:
                 launch(exe,module)
                 return 'Opening system settings · '+topic
-    launch(exe)
-    return 'Opening general settings · '+topic+' has no direct shortcut here.'
+    if topic=='Online accounts':
+        raise ValueError('KDE Online Accounts is unavailable. Sign in through the app or install kaccounts-integration.')
+    raise ValueError(topic+' has no available settings page in this Plasma session.')
 
 def system_settings(topic):
     entries={

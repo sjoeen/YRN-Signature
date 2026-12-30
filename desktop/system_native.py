@@ -2,6 +2,8 @@
 import os
 import re
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import dbus
@@ -65,10 +67,90 @@ def display(bus):
     names=method(bus,LIGHT,root,PROPS,'Get',LIGHT,'DisplaysDBusNames')
     for name in names:
         path=root+'/'+name
-        d=props(bus,LIGHT,path,LIGHT+'.Display')
-        if d['IsInternal'] and d['MaxBrightness']>0:
+        # A docked display can vanish between enumeration and GetAll.
+        d=soft(props,bus,LIGHT,path,LIGHT+'.Display')
+        if d and d.get('IsInternal') and d.get('MaxBrightness',0)>0 and 'Brightness' in d:
             return path,int(d['MaxBrightness']),round(100*d['Brightness']/d['MaxBrightness'])
     raise ValueError('Built-in screen unavailable')
+
+
+# Night Light belongs to KWin. Updating the ordinary compositor settings alone
+# does not trigger its KConfig watcher on Plasma 6.7.
+_NIGHT = KWIN + '.NightLight'
+_NIGHT_PATH = '/org/kde/KWin/NightLight'
+_NIGHT_CONFIG = ('--file','kwinrc','--group','NightColor')
+_NIGHT_LOCK = threading.Lock()
+_LIGHT_LOCK = threading.Lock()
+_SUPPRESS_INDICATOR = 1
+
+
+def night_status(bus):
+    state=props(bus,KWIN,_NIGHT_PATH,_NIGHT)
+    return {'available':bool(state['available']), 'enabled':bool(state['enabled']),
+            'running':bool(state['running']), 'inhibited':bool(state['inhibited']),
+            'manual':int(state['mode'])==0, 'current':int(state['currentTemperature']),
+            'target':int(state['targetTemperature'])}
+
+
+def _night_key(key):
+    return command('kreadconfig6',*_NIGHT_CONFIG,'--key',key)
+
+
+def _night_write(key,value):
+    args=('kwriteconfig6','--notify',*_NIGHT_CONFIG,'--key',key)
+    if value:command(*args,value)
+    else:command(*args,'--delete')
+
+
+def set_night(bus,value):
+    """Commit only the requested Night Light keys, then verify the compositor."""
+    if (not isinstance(value,dict) or type(value.get('enabled')) is not bool or
+            type(value.get('strength')) is not int or not 1<=value['strength']<=60):
+        raise ValueError('Choose a red light strength from 1 to 60.')
+    enabled=value['enabled']
+    # Convert the original 1–60% strength scale into 6425–2000 K.
+    kelvin=6500-75*value['strength']
+    with _NIGHT_LOCK:
+        state=night_status(bus)
+        if not state['available']:raise ValueError('Night Light is unavailable on this screen.')
+        wanted={'NightTemperature':str(kelvin),'Mode':'Constant','Active':'true'} if enabled else {'Active':'false'}
+        old={key:_night_key(key) for key in wanted}
+        changed=[]
+        try:
+            for key,target in wanted.items():
+                if old[key]!=target:
+                    changed.append(key)
+                    _night_write(key,target)
+            # KDE transitions over several seconds. Check the actual target,
+            # not an intermediate temperature being applied to the screen.
+            for _ in range(30):
+                state=night_status(bus)
+                if state['enabled']==enabled and (not enabled or
+                        (state['manual'] and (state['inhibited'] or
+                         (state['running'] and abs(state['target']-kelvin)<=25)))):
+                    return state
+                time.sleep(.05)
+            raise ValueError('KDE did not confirm the new Night Light setting.')
+        except Exception as exc:
+            # Never overwrite edits made by a concurrent system settings window.
+            failed=False
+            for key in reversed(changed):
+                try:
+                    if _night_key(key)==wanted[key]:_night_write(key,old[key])
+                except (OSError,ValueError,subprocess.TimeoutExpired):
+                    failed=True
+            if failed:
+                raise ValueError('Check Night Light in KDE. Could not restore all settings.') from exc
+            raise
+
+
+def set_brightness(bus,value):
+    # Serialize hardware updates and tell PowerDevil not to draw a second OSD.
+    with _LIGHT_LOCK:
+        path,maximum,_=display(bus)
+        level=max(1,round(maximum*max(2,min(100,int(value)))/100))
+        return method(bus,LIGHT,path,LIGHT+'.Display','SetBrightness',
+                      dbus.Int32(level),dbus.UInt32(_SUPPRESS_INDICATOR))
 
 
 def network(bus, details):
@@ -173,6 +255,7 @@ def snapshot(page):
     session=dbus.SessionBus(private=True)
     system=None
     try:
+        if page=='night':return night_status(session)
         if page=='windows':
             return windows(session)
         result={'battery':soft(charge)}
@@ -222,10 +305,8 @@ def act(action,value=None):
         return entry.launch([],None)
     bus=(dbus.SystemBus if action in ('bt','pair','suspend','join') else dbus.SessionBus)(private=True)
     try:
-        if action=='light':
-            path,maximum,_=display(bus)
-            level=max(1,round(maximum*max(2,min(100,int(value)))/100))
-            return method(bus,LIGHT,path,LIGHT+'.Display','SetBrightness',dbus.Int32(level),dbus.UInt32(0))
+        if action=='light':return set_brightness(bus,value)
+        if action=='night':return set_night(bus,value)
         if action=='join':
             (device,ap),name=value
             if not any(uid==(device,ap) and ssid==name for uid,ssid,_,_ in nearby(bus,[])):
