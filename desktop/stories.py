@@ -163,8 +163,9 @@ class Preview(QAbstractButton):
     def leaveEvent(self,e):self.update();super().leaveEvent(e)
     def focusInEvent(self,e):self.raise_();self.update();super().focusInEvent(e)
     def wheelEvent(self,e):
-        if e.modifiers()==MOD.ControlModifier and self.item.wid and e.angleDelta().y():
-            self.shelf.host.external_tab(self.item.wid,1 if e.angleDelta().y()<0 else -1)
+        if e.modifiers()==MOD.ControlModifier and self.item.wid:
+            delta=wheel_delta(self,e)
+            if delta:self.shelf.host.external_tab(self.item.wid,-delta)
             e.accept()
         else:super().wheelEvent(e)
     def keyPressEvent(self,e):
@@ -296,9 +297,9 @@ class StoryShelf(QWidget):
             self.peek(True,(index//self.capacity)*self.capacity)
         if 0<=index-self.offset<len(self.cards):self.cards[index-self.offset].setFocus()
     def wheelEvent(self,e):
-        delta=e.angleDelta().y()
-        if not delta:return super().wheelEvent(e)
-        direction=1 if delta<0 else -1
+        delta=wheel_delta(self,e)
+        if not delta:e.accept();return
+        direction=-delta
         if e.modifiers()==MOD.ControlModifier:
             pointed=self.childAt(e.position().toPoint())
             card=next((c for c in self.cards if c==pointed or (pointed and c.isAncestorOf(pointed))),None)

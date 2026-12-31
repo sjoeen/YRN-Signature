@@ -53,8 +53,9 @@ class IconButton(QAbstractButton):
         else:super().contextMenuEvent(e)
     def wheelEvent(self,e):
         items=stories(self.host,self.name)
-        dy=e.angleDelta().y()
-        if not items or not dy:return super().wheelEvent(e)
+        if not items:return super().wheelEvent(e)
+        dy=wheel_delta(self,e)
+        if not dy:e.accept();return
         if e.modifiers()==MOD.ControlModifier:
             native=[i for i in items if i.wid]
             if native:
@@ -125,11 +126,12 @@ class Header(QWidget):
         if self.dialog:self.host.zoom_panel()
         else:self.host.expand(self.name)
     def wheelEvent(self,e):
-        if not self.dialog and e.angleDelta().y():
+        if self.dialog:return super().wheelEvent(e)
+        delta=wheel_delta(self,e)
+        if delta:
             self.host.current=self.name
-            self.host.cycle_widgets(-1 if e.angleDelta().y()>0 else 1)
-            e.accept()
-        else:super().wheelEvent(e)
+            self.host.cycle_widgets(-delta)
+        e.accept()
     def mouseDoubleClickEvent(self,e):
         self.pos0=None
         if self.dialog:self.zoom()

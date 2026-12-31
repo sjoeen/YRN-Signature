@@ -23,16 +23,16 @@ class WindowBar(QTabBar):
           QTabBar:focus::tab:selected {border-color:white}
         """)
     def wheelEvent(self,e):
-        d=e.angleDelta().y() or e.angleDelta().x()
-        if self.count() and d and e.modifiers()==MOD.ControlModifier:
+        if not self.count():return super().wheelEvent(e)
+        d=wheel_delta(self,e)
+        if not d:e.accept();return
+        if e.modifiers()==MOD.ControlModifier:
             i=self.tabAt(e.position().toPoint())
             if i>=0:
                 self.workspace.host.external_tab(self.tabData(i),1 if d<0 else -1)
                 e.accept();return
-        if self.count() and d:
-            self.setCurrentIndex((self.currentIndex()+(-1 if d>0 else 1))%self.count())
-            e.accept()
-        else:super().wheelEvent(e)
+        self.setCurrentIndex((self.currentIndex()-d)%self.count())
+        e.accept()
     def mouseReleaseEvent(self,e):
         if e.button()==Qt.MouseButton.MiddleButton:
             index=self.tabAt(e.position().toPoint())

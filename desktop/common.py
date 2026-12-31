@@ -7,6 +7,36 @@ from PyQt6.QtWidgets import *
 from PyQt6 import sip
 import backend
 
+def wheel_delta(widget, event):
+    """Accumulate fine scrolling into one signed tab step per notch or 48 pixels."""
+    phase = event.phase()
+    if phase in (Qt.ScrollPhase.ScrollEnd, Qt.ScrollPhase.ScrollMomentum):
+        widget._wheel_scroll = None
+        return 0
+    pixels = event.pixelDelta()
+    precise = not pixels.isNull() and phase != Qt.ScrollPhase.NoScrollPhase
+    if not precise and event.angleDelta().isNull():
+        precise = True
+    vector = pixels if precise else event.angleDelta()
+    horizontal = abs(vector.x()) > abs(vector.y())
+    value = vector.x() if horizontal else vector.y()
+    signature = (horizontal, precise, event.modifiers())
+    now = time.monotonic()
+    previous = getattr(widget, '_wheel_scroll', None)
+    if phase == Qt.ScrollPhase.ScrollBegin:
+        previous = widget._wheel_scroll = None
+    if not value:
+        return 0
+    if previous:
+        stamp, source, remainder = previous
+        if source == signature and now - stamp <= 0.25 and value * remainder > 0:
+            value += remainder
+    unit = 48 if precise else 120
+    sign = 1 if value > 0 else -1
+    widget._wheel_scroll = (now, signature, sign * (abs(value) % unit))
+    return sign if abs(value) >= unit else 0
+
+
 ROOT=Path(__file__).resolve().parent
 REG=json.loads((ROOT/'registry.json').read_text(encoding='utf8'))
 APPS=REG['apps']

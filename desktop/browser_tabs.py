@@ -35,11 +35,11 @@ class TabStrip(QTabBar):
         return QSize(93,36)
 
     def wheelEvent(self,e):
-        delta=e.angleDelta().y() or e.angleDelta().x()
-        if delta and self.count():
-            self.setCurrentIndex((self.currentIndex()+(-1 if delta>0 else 1))%self.count())
-            e.accept()
-        else:super().wheelEvent(e)
+        if not self.count():return super().wheelEvent(e)
+        delta=wheel_delta(self,e)
+        if not delta:e.accept();return
+        self.setCurrentIndex((self.currentIndex()-delta)%self.count())
+        e.accept()
 
     def mouseReleaseEvent(self,e):
         if e.button()==Qt.MouseButton.MiddleButton:
