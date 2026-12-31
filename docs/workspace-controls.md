@@ -2,7 +2,16 @@
 
 The desktop includes local pages for the 34 settings topics. The **Open in system settings** section is for advanced changes such as editing VPN profiles or pairing a new device. These open the named system module only when selected. Screen locking, sign-in, permission questions and controls inside websites remain with their owners.
 
+## Fullscreen video
+
+In the built-in browser, click the player’s fullscreen button. On YouTube you can also focus the player and press **F**. The browser briefly shows the requesting site and an **Esc** hint. Press **Esc** to return to the same tab without reloading the page. A tab that is hidden or in the background cannot take over the screen.
+
+Choosing Brave for search changes where queries go. The built-in tabs use Qt WebEngine. A separately launched browser handles its own fullscreen requests.
+
 ## Volume and display
+
+**Red Light** follows the original color temperatures through 60% (2,000 K). Each step from 61% through 100% lowers the target by 25 K, reaching 1,000 K. The slider reads back the target from KWin. Changes to other hardware levels also appear in open control panels. The power menu lists the modes available on the current machine.
+
 
 The level indicator is a per-user Qt Wayland overlay. It follows changes to the default output volume, mute status and the laptop's internal display. It also shows microphone mute state without accessing microphone audio. The window takes no keyboard or mouse input. KDE feedback sound and duplicate volume and mute indicators are disabled while the replacement is installed. Apply the base Orbit appearance and quiet display bindings before the following steps.
 

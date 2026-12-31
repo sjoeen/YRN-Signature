@@ -9,7 +9,7 @@ The [design slider](choose.html) opens on the selected mix. Use **Reset mix** to
 | Desktop controls | Glass | Press Meta+Space. The panel leaves other windows interactive. Click a panel control to return keyboard focus. |
 | Performance | Bloom | Choose a graph or use the menu to see application and power readings. Gaps mean sample data was unavailable. |
 | Terminal | Glass | Each instance has an independent shell. The header menu opens saved commands. Paste still requires Enter. |
-| Alt+Tab | Glass | Hold Alt to browse, then release to switch. Escape cancels. Swipe horizontally with three fingers to preview the next or previous window on a single virtual desktop. Complete the swipe to focus it. The highlight stays up for about a second. Repeat quickly to cycle through the same order. |
+| Alt+Tab | Glass | Hold Alt to browse, then release to switch. Escape cancels. Swipe horizontally with three fingers to preview the next or previous window on a single virtual desktop. Complete the swipe to focus it. The highlight follows the motion of your fingers, including changes of direction. The preview fades within about half a second of release. Repeat quickly to keep cycling in the same order. |
 | Alt+F4 | Glass | On the workspace, choose an action and confirm. With a normal application focused, its own close and save handling applies. |
 
 ## Switching to Home

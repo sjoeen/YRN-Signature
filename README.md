@@ -41,6 +41,7 @@ Hold **Alt+Tab** or swipe horizontally with three fingers to find **Home**. Its 
 
 - **Desktop controls** bring audio, brightness, network, Bluetooth and app switching into a compact panel. Other windows stay interactive while it’s open.
 - **Volume and brightness** share a silent Orbit indicator. [Setup and recovery](docs/workspace-controls.md) covers the indicator, notification frames and app themes.
+- **Fullscreen video** keeps the same tab and player running. Use the player’s fullscreen button or press **F** on YouTube, then press **Esc** to return.
 - **Spotify tempo** can estimate BPM from a short in-memory sample of the Spotify output. Pause playback or hide the widget to stop analysis.
 - **Screenshots** support rectangle, freehand, window and full-screen capture through Qt and KDE Spectacle.
 - **Window previews** use the KDE portal and PipeWire. Choose a window to share and dismiss the preview to stop it.
