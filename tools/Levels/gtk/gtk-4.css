@@ -51,8 +51,7 @@ windowcontrols button.maximize:active, windowcontrols button.close:active {
 /* GTK 4's built-in light fallback can be selected without a portal. */
 textview.view:not(.sourceview):not(.monospace):not(:disabled),
 entry:not(.flat):not(.error):not(.warning):not(.success):not(:disabled),
-spinbutton:not(.flat):not(.error):not(.warning):not(.success):not(:disabled),
-list:not(.boxed-list):not(.boxed-list-separate):not(.navigation-sidebar):not(.rich-list) {
+spinbutton:not(.flat):not(.error):not(.warning):not(.success):not(:disabled) {
   background-color: #171521;
   color: #f5efff;
 }

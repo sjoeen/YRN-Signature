@@ -72,8 +72,8 @@ menu, popover > contents {
   border-radius: 14px;
 }
 
-/* Use GTK's own minimize, maximize, restore and close symbols. Some KWin
-   decorations export empty SVGs through the GTK window decoration module. */
+/* Use the native controls. The Glass marks are drawn on the image nodes
+   so no exported KWin decoration artwork is required. */
 button.titlebutton.minimize, button.titlebutton.maximize, button.titlebutton.close,
 windowcontrols button.minimize, windowcontrols button.maximize, windowcontrols button.close {
   min-width: 30px;
@@ -102,4 +102,172 @@ popover modelbutton:selected:not(:disabled):not(.destructive-action),
 menubar > item:selected:not(:disabled) {
   background-color: #624b85;
   color: #f5efff;
+}
+
+/* Keep the notebook and the page foreground together. With the light theme
+   fallback the page may otherwise have pale inherited text on white. */
+notebook, notebook > stack {
+  background-color: #211c30;
+  color: #f5efff;
+  border-color: #59496e;
+}
+notebook > header, notebook > header > tabs {
+  color: #d7cae8;
+  background-color: #2b233d;
+  background-image: none;
+  border-color: #59496e;
+}
+notebook > header > tabs > tab:not(:disabled) {
+  color: #d7cae8;
+  background-color: #362c49;
+  background-image: none;
+  border-color: #59496e;
+  outline-color: #d4bfff;
+}
+notebook > header > tabs > tab:hover:not(:disabled) {
+  color: #f5efff;
+  background-color: #49395f;
+}
+notebook > header > tabs > tab:checked:not(:disabled) {
+  color: #ffffff;
+  background-color: #624b85;
+  border-color: #d4bfff;
+  box-shadow: none;
+}
+
+/* Preserve selected text and check marks in native dialogs and lists. */
+treeview.view:selected:not(:disabled),
+listview.view > row:selected:not(:disabled),
+gridview.view > child:selected:not(:disabled),
+list > row:selected:not(:disabled) {
+  color: #f5efff;
+  background-color: #624b85;
+  background-image: none;
+}
+checkbutton > check:not(:disabled),
+radiobutton > radio:not(:disabled),
+checkbutton > radio:not(:disabled) {
+  color: #f5efff;
+  background-color: #362c49;
+  background-image: none;
+  border-color: #a99cbf;
+  box-shadow: none;
+}
+checkbutton > check:checked:not(:disabled),
+checkbutton > check:indeterminate:not(:disabled),
+radiobutton > radio:checked:not(:disabled),
+checkbutton > radio:checked:not(:disabled),
+switch:checked:not(:disabled) {
+  color: #f5efff;
+  background-color: #624b85;
+  background-image: none;
+  border-color: #d4bfff;
+}
+checkbutton:hover > check:not(:disabled),
+radiobutton:hover > radio:not(:disabled),
+checkbutton:hover > radio:not(:disabled),
+switch:hover:not(:disabled) {
+  border-color: #f5efff;
+}
+switch:not(:checked):not(:disabled),
+scale:not(:disabled) trough,
+progressbar trough {
+  color: #f5efff;
+  background-color: #362c49;
+  background-image: none;
+  border-color: #68577e;
+}
+switch:not(:disabled) slider,
+scale:not(:disabled) slider {
+  background-color: #d4bfff;
+  background-image: none;
+  border-color: #49395f;
+}
+switch:checked:not(:disabled) slider,
+switch:hover:not(:disabled) slider,
+scale:hover:not(:disabled) slider {
+  background-color: #f5efff;
+}
+scale:not(:disabled) trough highlight,
+progressbar trough progress {
+  background-color: #b79ada;
+  background-image: none;
+  border-color: #b79ada;
+}
+scrollbar slider:not(:disabled) {
+  background-color: #9181ad;
+  background-image: none;
+}
+scrollbar slider:hover:not(:disabled) {
+  background-color: #d4bfff;
+}
+
+/* Native choices and lists can still inherit a light base in dark dialogs. */
+list:not(.boxed-list):not(.boxed-list-separate):not(.navigation-sidebar):not(.rich-list) {
+  background-color: #171521;
+  color: #f5efff;
+}
+treeview.view:hover:not(:selected):not(:disabled),
+list:not(.boxed-list):not(.boxed-list-separate) > row.activatable:hover:not(:selected):not(:disabled) {
+  background-color: #49395f;
+  color: #f5efff;
+}
+combobox > box > button.combo:not(:disabled),
+dropdown > button:not(:disabled),
+spinbutton:not(.flat) > button:not(:disabled) {
+  background-color: #362c49;
+  background-image: none;
+  border-color: #615574;
+  text-shadow: none;
+  color: #f5efff;
+  outline-color: #d4bfff;
+}
+combobox > box > button.combo:hover:not(:disabled),
+dropdown > button:hover:not(:disabled),
+spinbutton:not(.flat) > button:hover:not(:disabled) {
+  background-color: #49395f;
+  border-color: #b79ada;
+}
+combobox > box > button.combo:checked:not(:disabled),
+dropdown > button:checked:not(:disabled),
+spinbutton:not(.flat) > button:active:not(:disabled) {
+  background-color: #624b85;
+  border-color: #d4bfff;
+}
+
+/* Draw on the existing image nodes so GTK still owns actions, focus,
+   hit areas and accessibility. No external images or icon files. */
+button.titlebutton.minimize image, windowcontrols button.minimize image,
+button.titlebutton.maximize image, windowcontrols button.maximize image {
+  min-width: 14px;
+  min-height: 14px;
+  -gtk-icon-transform: scale(0);
+  background-repeat: no-repeat;
+  background-position: center;
+}
+button.titlebutton.minimize image, windowcontrols button.minimize image {
+  background-image: linear-gradient(currentColor, currentColor);
+  background-size: 12px 2px;
+}
+button.titlebutton.maximize image, windowcontrols button.maximize image {
+  background-image:
+    linear-gradient(135deg, transparent 44%, currentColor 47%, currentColor 53%, transparent 56%),
+    linear-gradient(currentColor, currentColor), linear-gradient(currentColor, currentColor),
+    linear-gradient(currentColor, currentColor), linear-gradient(currentColor, currentColor);
+  background-position: center,
+    calc(50% + 3px) calc(50% - 5px), calc(50% + 5px) calc(50% - 3px),
+    calc(50% - 3px) calc(50% + 5px), calc(50% - 5px) calc(50% + 3px);
+  background-size: 12px 12px, 6px 2px, 2px 6px, 6px 2px, 2px 6px;
+}
+window.maximized button.titlebutton.maximize image,
+window.maximized windowcontrols button.maximize image {
+  background-image:
+    linear-gradient(currentColor, currentColor), linear-gradient(currentColor, currentColor),
+    linear-gradient(currentColor, currentColor), linear-gradient(currentColor, currentColor),
+    linear-gradient(currentColor, currentColor), linear-gradient(currentColor, currentColor);
+  background-position:
+    calc(50% - 2px) calc(50% - 2px), calc(50% - 2px) calc(50% + 5px),
+    calc(50% - 5px) calc(50% + 2px), calc(50% + 2px) calc(50% + 2px),
+    calc(50% + 2px) calc(50% - 5px), calc(50% + 5px) calc(50% - 2px);
+  background-size: 9px 1.5px, 9px 1.5px, 1.5px 9px, 1.5px 9px, 8px 1.5px, 1.5px 8px;
 }

@@ -23,3 +23,50 @@ button.titlebutton.minimize:active, button.titlebutton.maximize:active,
 button.titlebutton.close:active {
   background-color: #624b85;
 }
+
+/* Match native Breeze and GTK's built-in fallback. Leave semantic, flat
+   and title buttons and editor-specific color schemes to their owners. */
+entry:not(.flat):not(.error):not(.warning):not(.success):not(:disabled),
+spinbutton:not(.flat):not(.error):not(.warning):not(.success):not(:disabled),
+textview.view:not(.sourceview):not(.monospace):not(:disabled),
+textview.view:not(.sourceview):not(.monospace):not(:disabled) > text {
+  color: #f5efff;
+  background-color: #171521;
+  border-color: #615574;
+}
+entry:not(.error):not(.warning):not(.success):focus,
+spinbutton:not(.error):not(.warning):not(.success):focus {
+  border-color: #d4bfff;
+  outline: 1px solid #d4bfff;
+  outline-offset: -2px;
+}
+entry selection, textview text selection {
+  background-color: #624b85;
+  color: #f5efff;
+}
+button.text-button:not(.suggested-action):not(.destructive-action):not(.flat):not(.error):not(.warning):not(.success):not(:link):not(:visited):not(:disabled),
+button.image-button:not(.suggested-action):not(.destructive-action):not(.titlebutton):not(.flat):not(.error):not(.warning):not(.success):not(:link):not(:visited):not(:disabled) {
+  background-color: #362c49;
+  background-image: none;
+  color: #f5efff;
+  border-color: #615574;
+  text-shadow: none;
+  outline-color: #d4bfff;
+}
+button.text-button:hover:not(.suggested-action):not(.destructive-action):not(.flat):not(.error):not(.warning):not(.success):not(:link):not(:visited):not(:disabled),
+button.image-button:hover:not(.suggested-action):not(.destructive-action):not(.titlebutton):not(.flat):not(.error):not(.warning):not(.success):not(:link):not(:visited):not(:disabled) {
+  background-color: #49395f;
+  border-color: #b79ada;
+}
+button.text-button:checked:not(.suggested-action):not(.destructive-action):not(.flat):not(.error):not(.warning):not(.success):not(:link):not(:visited):not(:disabled),
+button.image-button:checked:not(.suggested-action):not(.destructive-action):not(.titlebutton):not(.flat):not(.error):not(.warning):not(.success):not(:link):not(:visited):not(:disabled) {
+  background-color: #624b85;
+  border-color: #d4bfff;
+}
+entry:disabled:not(.flat), button:disabled:not(.flat):not(.destructive-action):not(.suggested-action):not(.titlebutton) {
+  color: #a39ab2;
+  background-color: #302842;
+  background-image: none;
+  text-shadow: none;
+  border-color: #483e59;
+}

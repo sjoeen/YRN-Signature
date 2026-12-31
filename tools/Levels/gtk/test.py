@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Exercise both installed GTK parsers and the installer in a temporary profile."""
 from pathlib import Path
+import hashlib
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -70,6 +72,26 @@ class Orbit(unittest.TestCase):
         self.command('remove')
         self.assertEqual([f.read_bytes() for f in self.files], self.originals)
 
+    def test_upgrade_preserves_surrounding_css(self):
+        # Simulate a checksummed release with a different CSS payload.
+        old = b"window.background { color: #ccc; }\n"
+        block = (b"\n/* YRN Orbit + Glass begin " + hashlib.sha256(old).hexdigest().encode()
+                 + b" */\n" + old + b"/* YRN Orbit + Glass end */\n")
+        tail = b"button { letter-spacing: 1px; }\n"
+        for file, original in zip(self.files, self.originals):
+            file.write_bytes(original + block + tail)
+        self.command('check', 1)
+        self.command('apply')
+        self.command('check')
+        for file, original in zip(self.files, self.originals):
+            applied = file.read_bytes()
+            self.assertEqual(applied.count(b'YRN Orbit + Glass begin'), 1)
+            self.assertTrue(applied.startswith(original) and applied.endswith(tail))
+            self.assertNotIn(old, applied)
+        self.command('remove')
+        for file, original in zip(self.files, self.originals):
+            self.assertEqual(file.read_bytes(), original + tail)
+
     def test_preserves_new_css(self):
         self.command('apply')
         suffix = b'\nbutton { letter-spacing: 1px; }\n'
@@ -104,6 +126,58 @@ class Orbit(unittest.TestCase):
                                         env=self.env, capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_fallback_surfaces(self):
+        # Inspect actual installed rule pairs, including selectors shared by
+        # both GTK versions. The GTK parser test validates syntax separately.
+        self.command('apply')
+        for file in self.files:
+            with self.subTest(toolkit=file.parent.name):
+                css = re.sub(r'/\*.*?\*/', '', file.read_text(), flags=re.S)
+                rules = {}
+                for selectors, declarations in re.findall(r'([^{}]+)\{([^{}]*)\}', css):
+                    properties = dict(re.findall(r'([\w-]+):\s*([^;]+);', declarations))
+                    for selector in selectors.split(','):
+                        rules.setdefault(selector.strip(), {}).update(properties)
+                for selector, foreground, background in [
+                        ('notebook > stack', '#f5efff', '#211c30'),
+                        ('notebook > header > tabs > tab:checked:not(:disabled)', '#ffffff', '#624b85'),
+                        ('entry selection', '#f5efff', '#624b85'),
+                        ('list > row:selected:not(:disabled)', '#f5efff', '#624b85'),
+                        ('switch:checked:not(:disabled)', '#f5efff', '#624b85'),
+                        ('checkbutton > check:checked:not(:disabled)', '#f5efff', '#624b85'),
+                        ('dropdown > button:not(:disabled)', '#f5efff', '#362c49'),
+                        ('combobox > box > button.combo:not(:disabled)', '#f5efff', '#362c49'),
+                        ('entry:not(.flat):not(.error):not(.warning):not(.success):not(:disabled)',
+                         '#f5efff', '#171521')]:
+                    self.assertEqual(rules[selector]['background-color'], background, selector)
+                    self.assertEqual(rules[selector]['color'], foreground, selector)
+                self.assertEqual(rules['progressbar trough progress']['background-color'], '#b79ada')
+                self.assertEqual(rules['scale:not(:disabled) slider']['background-color'], '#d4bfff')
+                self.assertEqual(rules['button.titlebutton.close']['min-width'], '30px')
+                self.assertEqual(rules['windowcontrols button.close']['min-height'], '30px')
+
+    def test_glass_symbols(self):
+        self.command('apply')
+        for file in self.files:
+            css = re.sub(r'/\*.*?\*/', '', file.read_text(), flags=re.S)
+            # Only replace title symbols which have local artwork.
+            layers = {}
+            hidden = set()
+            for selectors, declarations in re.findall(r'([^{}]+)\{([^{}]*)\}', css):
+                for selector in map(str.strip, selectors.split(',')):
+                    if '-gtk-icon-transform: scale(0)' in declarations:
+                        hidden.add(selector)
+                    if 'background-image:' in declarations:
+                        layers[selector] = declarations.count('linear-gradient(')
+            self.assertNotRegex(css, r'(?i)@import\s+url|url\s*\(')
+            paths = ('button.titlebutton', 'windowcontrols button')
+            self.assertEqual(hidden, {prefix + '.' + role + ' image'
+                                      for prefix in paths for role in ('minimize', 'maximize')})
+            for prefix in paths:
+                self.assertEqual(layers[prefix + '.minimize image'], 1)
+                self.assertEqual(layers[prefix + '.maximize image'], 5)
+                self.assertEqual(layers['window.maximized ' + prefix + '.maximize image'], 6)
+
     def test_orbit_contrast(self):
         def luminance(hexcode):
             values = [int(hexcode[i:i+2], 16) / 255 for i in (0, 2, 4)]
@@ -112,7 +186,9 @@ class Orbit(unittest.TestCase):
             return sum(c * w for c, w in zip(linear, (0.2126, 0.7152, 0.0722)))
         for fg, bg in [('f5efff', '171521'), ('f5efff', '211c30'), ('f5efff', '42345b'),
                        ('f5efff', '624b85'), ('ffaac5', '412438'), ('ffd294', '40302c'),
-                       ('171521', 'd4bfff'), ('171521', 'b79ada')]:
+                       ('171521', 'd4bfff'), ('171521', 'b79ada'), ('f5efff', '362c49'),
+                       ('ffffff', '624b85'), ('d7cae8', '362c49'), ('d7cae8', '2b233d'),
+                       ('f5efff', '49395f'), ('a39ab2', '302842')]:
             dim, bright = sorted((luminance(fg), luminance(bg)))
             self.assertGreaterEqual((bright + 0.05) / (dim + 0.05), 4.5, (fg, bg))
 
