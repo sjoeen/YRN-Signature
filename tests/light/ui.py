@@ -74,6 +74,10 @@ win=create('Home')
 btn,slider=controls();assert not btn.isEnabled() and not slider.isEnabled()
 win.close();win.deleteLater();wait()
 print('PASS isolated preview cannot change brightness or Night Light')
+assert [s.night_kelvin(i) for i in range(1,61)]==[6500-i*75 for i in range(1,61)]
+assert [s.night_kelvin(i) for i in range(60,101)]==list(range(2000,999,-25))
+for v in range(1,101):assert s.night_strength(s.night_kelvin(v))==v
+print('PASS old 1 to 60 scale and all 100 Red Light values')
 mock={'enabled':False,'inhibited':False,'running':False,'target':6500,'current':6500,'manual':True,'available':True}
 def fake(method,payload,cb):
  events.append((method,payload,cb))
@@ -82,7 +86,7 @@ def respond(error=''):
  if not error and method=='systemAction':
     assert payload['action']=='night'
     req=payload['value']
-    mock.update(enabled=req['enabled'],running=req['enabled'],target=6500-75*req['strength'])
+    mock.update(enabled=req['enabled'],running=req['enabled'],target=s.night_kelvin(req['strength']))
  cb(dict(mock) if not error else None,error);wait(35)
 api.rpc=fake
 os.environ['ION_LIVE']='1'
@@ -100,13 +104,13 @@ with patch.object(backend,'DEV',False):
  assert btn.isChecked(),'Stale read unexpectedly overwrote newer request'
  respond()
  assert api.get('tint') and btn.isChecked()
- for pos in range(4,61):slider.setValue(pos)
+ for pos in range(4,101):slider.setValue(pos)
  assert not events
- wait(250);assert len(events)==1 and events[0][1]['value']==dict(enabled=True,strength=60)
+ wait(250);assert len(events)==1 and events[0][1]['value']==dict(enabled=True,strength=100)
  click(btn);click(btn);click(btn)
  assert len(events)==1
  respond()
- assert len(events)==1 and events[0][1]['value']==dict(enabled=False,strength=60)
+ assert len(events)==1 and events[0][1]['value']==dict(enabled=False,strength=100)
  respond()
  assert not api.get('tint') and not btn.isChecked()
  click(btn);respond('Write denied')
@@ -129,7 +133,7 @@ with patch.object(backend,'DEV',False):
  assert not events
  win.close();win.deleteLater();wait()
  print('PASS stale reads, single debounced writes, rapid toggles, rollback, KDE state changes, resizing and page teardown')
-for invalid in (None,{'enabled':1,'strength':20},{'enabled':True,'strength':0},{'enabled':True,'strength':61},{'enabled':True,'strength':True}):
+for invalid in (None,{'enabled':1,'strength':20},{'enabled':True,'strength':0},{'enabled':True,'strength':101},{'enabled':True,'strength':True}):
  try:s.set_night(None,invalid)
  except ValueError:pass
  else:raise AssertionError('invalid command accepted')

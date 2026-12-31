@@ -106,7 +106,7 @@ def test_switch(c):
     if key=='Red light':
         assert not c.isEnabled()
         slider=by_name(controls(QSlider),'Red light strength')
-        assert not slider.isEnabled() and (slider.minimum(),slider.maximum())==(1,60)
+        assert not slider.isEnabled() and (slider.minimum(),slider.maximum())==(1,100)
         return
     changes=[]
     api.changed.connect(changes.append)
@@ -269,7 +269,7 @@ def night_rpc(method,args,cb):
     else:
         assert method=='systemAction' and args['action']=='night'
         v=args['value']
-        cb(dict(available=True,enabled=v['enabled'],manual=True,running=True,target=6500-v['strength']*75),'')
+        cb(dict(available=True,enabled=v['enabled'],manual=True,running=True,target=__import__('system_native').night_kelvin(v['strength'])),'')
 with patch.object(backend,'DEV',False),patch.dict(os.environ,{'ION_LIVE':'1'}),patch.object(api,'rpc',side_effect=night_rpc) as fake:
     page('System')
     red=by_name(controls(pf.Switch),'Red light')

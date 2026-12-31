@@ -102,14 +102,24 @@ def _night_write(key,value):
     else:command(*args,'--delete')
 
 
+def night_kelvin(strength):
+    """Keep every original slider position and extend the warm end to 1000 K."""
+    if type(strength) is not int or not 1 <= strength <= 100:
+        raise ValueError('Choose a red light strength from 1 to 100.')
+    return 6500 - 75 * strength if strength <= 60 else 2000 - 25 * (strength - 60)
+
+
+def night_strength(kelvin):
+    value = (6500 - kelvin) / 75 if kelvin >= 2000 else 60 + (2000 - kelvin) / 25
+    return max(1, min(100, round(value)))
+
+
 def set_night(bus,value):
     """Commit only the requested Night Light keys, then verify the compositor."""
-    if (not isinstance(value,dict) or type(value.get('enabled')) is not bool or
-            type(value.get('strength')) is not int or not 1<=value['strength']<=60):
-        raise ValueError('Choose a red light strength from 1 to 60.')
+    if not isinstance(value,dict) or type(value.get('enabled')) is not bool:
+        raise ValueError('Choose a red light setting.')
     enabled=value['enabled']
-    # Convert the original 1–60% strength scale into 6425–2000 K.
-    kelvin=6500-75*value['strength']
+    kelvin=night_kelvin(value.get('strength'))
     with _NIGHT_LOCK:
         state=night_status(bus)
         if not state['available']:raise ValueError('Night Light is unavailable on this screen.')

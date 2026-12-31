@@ -3,6 +3,7 @@ import os
 from PyQt6.QtCore import QObject, QTimer, QSignalBlocker, pyqtSignal
 from PyQt6.QtWidgets import QLabel
 import backend
+from system_native import night_kelvin, night_strength
 
 
 class NightControl(QObject):
@@ -15,7 +16,7 @@ class NightControl(QObject):
         self.state = {}
         self.enabled = False
         try:
-            self.strength = max(1, min(60, int(api.get('strength', 20))))
+            self.strength = max(1, min(100, int(api.get('strength', 20))))
         except (TypeError, ValueError, OverflowError):
             self.strength = 20
         self.next_value = None
@@ -28,7 +29,7 @@ class NightControl(QObject):
         self.state = status or {}
         self.enabled = bool(self.state.get('enabled'))
         if self.enabled and self.state.get('manual') and self.state.get('running'):
-            self.strength = max(1, min(60, round((6500-self.state['target'])/75)))
+            self.strength = night_strength(self.state['target'])
         self.updated.emit()
 
     def refresh(self):
@@ -124,7 +125,7 @@ class NightBinding(QObject):
         self.caption.setText(note)
         self.switch.setAccessibleDescription(note)
         self.switch.setToolTip(note)
-        self.slider.setToolTip(f'{6500-self.slider.value()*75} K')
+        self.slider.setToolTip(f'{night_kelvin(self.slider.value())} K')
 
 
 class NightTile(QObject):
