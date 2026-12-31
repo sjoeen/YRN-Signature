@@ -49,11 +49,107 @@ class TabStrip(QTabBar):
         else:super().mouseReleaseEvent(e)
 
 
+
+class VideoWindow(QWidget):
+    """Host the original WebEngine view while a site uses the Fullscreen API."""
+    def __init__(self,tabs,view,origin):
+        super().__init__(tabs,Qt.WindowType.Window|Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose,False)
+        self.setWindowTitle('Fullscreen video')
+        self.setObjectName('videoScreen')
+        self.setStyleSheet('QWidget#videoScreen { background:black }')
+        self.tabs=tabs
+        self.view=view
+        self.origin=origin
+        self.slot=QWidget()
+        self.exiting=False
+        self.box=QVBoxLayout(self)
+        self.box.setContentsMargins(0,0,0,0)
+        self.tip=QLabel(self)
+        self.tip.setTextFormat(Qt.TextFormat.PlainText)
+        self.tip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.tip.setStyleSheet('background:#ed271e39;color:#f5efff;border:1px solid #867499;'
+                               'border-radius:16px;padding:8px 15px;font-size:14px')
+        self.tip.setAccessibleName('Press Escape to leave fullscreen')
+        self.timeout=QTimer(self,singleShot=True,interval=2400)
+        self.timeout.timeout.connect(self.tip.hide)
+
+    def present(self):
+        stack=self.tabs.stack
+        i=stack.indexOf(self.view)
+        with QSignalBlocker(stack):
+            stack.insertWidget(i,self.slot)
+            stack.setCurrentWidget(self.slot)
+            stack.removeWidget(self.view)
+        self.box.addWidget(self.view)
+        screen=self.tabs.screen()
+        if screen:
+            self.setScreen(screen)
+            self.setGeometry(screen.geometry())
+        QApplication.instance().installEventFilter(self)
+        self.showFullScreen()
+        self.view.show()
+        self.view.setFocus()
+        self.activateWindow()
+        self.tip.show()
+        self.tip.raise_()
+        self.place_tip()
+        self.timeout.start()
+
+    def place_tip(self):
+        name=self.tip.fontMetrics().elidedText(self.origin,Qt.TextElideMode.ElideMiddle,max(65,self.width()-260))
+        self.tip.setText(name+'   ·   Esc to exit fullscreen')
+        self.tip.adjustSize()
+        self.tip.move(max(0,(self.width()-self.tip.width())//2),24)
+
+    def resizeEvent(self,event):
+        if hasattr(self,'tip'):self.place_tip()
+        super().resizeEvent(event)
+
+    def eventFilter(self,obj,event):
+        if (not self.exiting and event.type() in (QEvent.Type.ShortcutOverride,QEvent.Type.KeyPress)
+                and isinstance(obj,QWidget) and obj.window()==self and event.key()==Qt.Key.Key_Escape):
+            event.accept()
+            if event.type()==QEvent.Type.KeyPress:self.finish()
+            return True
+        return False
+
+    def closeEvent(self,event):
+        event.ignore()
+        self.finish()
+
+    def finish(self,notify=True):
+        if self.exiting:return
+        self.exiting=True
+        QApplication.instance().removeEventFilter(self)
+        self.timeout.stop()
+        tabs,view=self.tabs,self.view
+        tabs.video=None
+        if notify and not sip.isdeleted(view):
+            view.page().triggerAction(tabs.web.QWebEnginePage.WebAction.ExitFullScreen)
+        stack=tabs.stack
+        index=stack.indexOf(self.slot)
+        if index>=0 and not sip.isdeleted(view):
+            self.box.removeWidget(view)
+            with QSignalBlocker(stack):
+                stack.removeWidget(self.slot)
+                stack.insertWidget(index,view)
+                stack.setCurrentIndex(tabs.tabs.currentIndex())
+            self.slot.deleteLater()
+            if stack.currentWidget()==view:
+                view.show()
+                tabs.update_bar(view)
+                view.setFocus()
+        self.hide()
+        self.deleteLater()
+
+
 class Tabs(QWidget):
     def __init__(self,api):
         super().__init__()
         self.api=api
         self.web,self.viewClass=load_engine()
+        self.video=None
         self.setMinimumSize(0,0)
         if not hasattr(api,'webProfile'):
             # Keep cookies and site preferences in an isolated, per-user Chromium store.
@@ -193,6 +289,7 @@ class Tabs(QWidget):
                 if button.name=='Browser':button.update()
 
     def new_tab(self):
+        if self.video:self.video.finish()
         page=Horizon(self.api,self.navigate,self.submit_text)
         i=self.stack.addWidget(page)
         self.tabs.addTab(self.api.icon('Browser'),'New tab')
@@ -201,6 +298,7 @@ class Tabs(QWidget):
         if self.isVisible():self.focus_url()
 
     def close_tab(self,i):
+        if self.video:self.video.finish()
         if not 0<=i<self.stack.count():return
         page=self.stack.widget(i)
         self.stack.removeWidget(page);page.deleteLater()
@@ -211,11 +309,13 @@ class Tabs(QWidget):
         self.focus_url()
 
     def switched(self,i):
+        if self.video and i!=self.stack.indexOf(self.video.slot):self.video.finish()
         if 0<=i<self.stack.count():
             self.stack.setCurrentIndex(i)
             self.update_bar(self.stack.widget(i))
 
     def moved(self,source,destination):
+        if self.video:self.video.finish()
         page=self.stack.widget(source)
         if page is None:return
         self.stack.removeWidget(page)
@@ -269,6 +369,7 @@ class Tabs(QWidget):
         view.settings().setAttribute(self.web.QWebEngineSettings.WebAttribute.ForceDarkMode,theme=='Dark')
 
     def navigate(self,url):
+        if self.video:self.video.finish()
         if '://' not in url:url='https://'+url
         if not Browser.valid(url):
             self.api.toast('Use an HTTP or HTTPS address.');return
@@ -281,6 +382,20 @@ class Tabs(QWidget):
             self.stack.setCurrentIndex(idx)
         view.setUrl(QUrl(url));view.setFocus()
 
+    def fullscreen(self,view,request):
+        if not request.toggleOn():
+            request.accept()
+            if self.video and self.video.view is view:self.video.finish(False)
+            return
+        origin=request.origin()
+        if (self.video or view is not self.stack.currentWidget() or not view.isVisible() or
+                origin.scheme() not in ('http','https') or not origin.host()):
+            request.reject()
+            return
+        self.video=VideoWindow(self,view,origin.host(QUrl.ComponentFormattingOption.EncodeUnicode))
+        request.accept()
+        self.video.present()
+
     def web_view(self):
         web=self.web
         class Page(web.QWebEnginePage):
@@ -289,6 +404,12 @@ class Tabs(QWidget):
         v=self.viewClass()
         v.setPage(Page(self.api.webProfile,v))
         self.colors(v)
+        v.settings().setAttribute(web.QWebEngineSettings.WebAttribute.FullScreenSupportEnabled,True)
+        v.page().fullScreenRequested.connect(lambda r:self.fullscreen(v,r))
+        def leave_video(*args):
+            if self.video and self.video.view is v:self.video.finish()
+        v.loadStarted.connect(leave_video)
+        v.page().renderProcessTerminated.connect(leave_video)
         def title(text):
             i=self.stack.indexOf(v)
             if i>=0:
@@ -312,5 +433,8 @@ class Tabs(QWidget):
         v.titleChanged.connect(title)
         v.urlChanged.connect(lambda _:self.update_bar(v))
         v.loadFinished.connect(loaded)
-        v.page().windowCloseRequested.connect(lambda:self.close_tab(self.stack.indexOf(v)))
+        def close_view():
+            leave_video()
+            self.close_tab(self.stack.indexOf(v))
+        v.page().windowCloseRequested.connect(close_view)
         return v
