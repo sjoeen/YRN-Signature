@@ -109,6 +109,23 @@ with ExitStack() as stack:
         perf.hide()
         pending.pop()(normal,'')
         widget_menu.assert_not_called()
+        perf.show()
+        host.toast.reset_mock()
+        for action in ['hide','switch']:
+            for data,error in [(normal,''),(None,'stale error')]:
+                perf.profile()
+                if action=='hide':
+                    perf.hide()
+                    perf.show()
+                else:
+                    perf.page.setCurrentIndex(2)
+                    perf.page.setCurrentIndex(0)
+                pending.pop()(data,error)
+                widget_menu.assert_not_called()
+                host.toast.assert_not_called()
+        perf.profile()
+        pending.pop()(normal,'')
+        widget_menu.assert_called_once()
         assert not pending
     for w in [perf,host]:
         w.deleteLater()

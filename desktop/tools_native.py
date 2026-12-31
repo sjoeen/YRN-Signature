@@ -993,11 +993,17 @@ class Performance(Tool):
         self.timer.start()
         self.tick()
 
+    def cancel_profile_menu(self):
+        # The same page may be visible again when an old reply arrives.
+        self.epochs['profileChoices'] = self.epochs.get('profileChoices', 0) + 1
+
     def hideEvent(self, e):
+        self.cancel_profile_menu()
         self.timer.stop()
         super().hideEvent(e)
 
     def switch(self, idx):
+        self.cancel_profile_menu()
         self.pages.setCurrentIndex(idx)
         self.action.setVisible(idx>0)
         self.headline.setVisible(idx==0)
