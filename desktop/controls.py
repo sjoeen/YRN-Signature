@@ -7,7 +7,7 @@ from PyQt6.QtGui import QAction, QKeySequence, QPainter, QColor, QPen, QIcon, QP
 from PyQt6.QtWidgets import (QApplication, QAbstractButton, QFrame, QLabel, QVBoxLayout, QWidget,
     QHBoxLayout, QSlider, QMenu, QLineEdit, QSizePolicy, QScrollArea, QListWidget, QListWidgetItem,
     QGraphicsOpacityEffect, QGridLayout)
-from common import simple, label, row, tool, animate, clear, Key, MOD
+from common import simple, label, row, tool, animate, clear, Key, MOD, level_writes, power_choices
 
 CENTER_STYLE = """
 QFrame#controlCard,QFrame#energy {background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(73,56,98,245),stop:1 rgba(34,26,53,248));border:1px solid #817194;border-radius:26px}
@@ -183,6 +183,9 @@ class ControlCenter(QWidget):
         self.data={}
         self.pending=set()
         self.sliders={}
+        self.levels=level_writes(self.api)
+        self.levels.settled.connect(self.level_settled)
+        self.requested_levels=set()
         self.last_change=0
         self.card=QFrame(self);self.card.setObjectName('controlCard')
         outer=QVBoxLayout(self.card);outer.setContentsMargins(17,13,17,16);outer.setSpacing(10)
@@ -420,9 +423,22 @@ class ControlCenter(QWidget):
             else:self.update_devices(data)
         self.api.rpc('systemStatus',dict(page=page),done)
 
+    def level_settled(self,key,error):
+        self.last_change=time.monotonic()
+        if key in self.requested_levels:
+            self.requested_levels.discard(key)
+            if error:
+                if self.isVisible():self.warn(error)
+                else:self.host.toast(error)
+        if self.isVisible() and self.page=='Controls':QTimer.singleShot(180,self.refresh)
+
     def run(self,action,value=None,leave=False):
         if leave:self.dismiss()
         self.last_change=time.monotonic()
+        if action in ('light','volume'):
+            self.requested_levels.add(action)
+            self.levels.set(action,value)
+            return
         def done(result,error):
             self.last_change=time.monotonic()
             if error:
@@ -547,11 +563,22 @@ class ControlCenter(QWidget):
 
     def profile_menu(self):
         rev=self.rev
-        menu=QMenu(self)
-        for choice,name in [('power-saver','Power saver'),('balanced','Balanced'),('performance','Performance')]:
-            a=menu.addAction(name)
-            a.triggered.connect(lambda _,v=choice:self.run('profile',v) if self.rev==rev and self.isVisible() else None)
-        menu.exec(QCursor.pos());menu.deleteLater()
+        self.profiles.setEnabled(False)
+        def ready(data,error):
+            if sip.isdeleted(self) or self.rev!=rev or not self.isVisible():return
+            self.profiles.setEnabled(True)
+            choices=power_choices(data)
+            if error or not choices:
+                self.warn(error or 'Power profiles unavailable.')
+                return
+            menu=QMenu(self)
+            for choice,name in choices:
+                a=menu.addAction(name)
+                a.setCheckable(True);a.setChecked(choice==data['profile'])
+                a.triggered.connect(lambda _,v=choice:self.run('profile',v) if self.rev==rev and self.isVisible() else None)
+            menu.exec(self.profiles.mapToGlobal(self.profiles.rect().bottomLeft()))
+            if not sip.isdeleted(menu):menu.deleteLater()
+        self.api.rpc('systemStatus',dict(page='settings/Power & battery'),ready)
 
     def update_controls(self,d):
         if hasattr(self.api,'night_control'):self.api.night_control.refresh()
@@ -571,7 +598,7 @@ class ControlCenter(QWidget):
             b.setText(title+'\n'+b.fontMetrics().elidedText(detail,Qt.TextElideMode.ElideRight,123).replace('&','&&'))
             b.setToolTip(title+'  ·  '+detail+'\nClick to switch '+('off' if enabled else 'on'))
         for key,(bar,val,mark,delay) in self.sliders.items():
-            if bar.isSliderDown() or delay.isActive():continue
+            if bar.isSliderDown() or delay.isActive() or key in self.levels.active:continue
             data=d.get(key);bar.setEnabled(bool(data))
             if key=='volume':mark.setEnabled(bool(data))
             if not data:val.setText('—');continue

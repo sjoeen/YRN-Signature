@@ -1073,13 +1073,17 @@ class Performance(Tool):
         self.rows.fill(entries,self.get('order',[]),empty='Reading applications…',first=True)
 
     def profile(self):
+        from common import power_choices
+        page=self.page.currentIndex()
+        anchor=self.action if page==2 else self.more
         def set_profile(profile):
             self.rpc('power',{'profile':profile},lambda result:self.tick())
-        enabled=self.metrics.get('profile') and self.metrics.get('platform')!='Windows'
-        menu_at(self.action if self.page.currentIndex()==2 else self.more,
-                [(name,lambda p=key:set_profile(p)) for key,name in
-                 [('power-saver','Energy saver'),('balanced','Balanced'),('performance','Performance')]]
-                if enabled else [('Power profiles unavailable', None)])
+        def show(data):
+            if not anchor.isVisible() or self.page.currentIndex()!=page:return
+            items=[(name,lambda p=key:set_profile(p)) for key,name in power_choices(data)]
+            menu_at(anchor,items or [('Power profiles unavailable',None)])
+        if self.metrics.get('platform')=='Windows':show(None)
+        else:self.rpc('systemStatus',dict(page='settings/Power & battery'),show,group='profileChoices')
 
     def controls(self):
         if self.page.currentIndex()==2:

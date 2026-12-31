@@ -234,7 +234,7 @@ def window_list(wm):
 
 def app_status():
     installed=flatpaks()
-    pids={name:processes(name) for name in TOOLS}
+    pids=process_groups()
     running=any(ids for name,ids in pids.items() if name not in PROTECTED_APPS)
     window_pids={pid for _,pid in window_list(window_tool())} if running else set()
     result={}
@@ -246,14 +246,23 @@ def app_status():
                           canStop=available and name not in PROTECTED_APPS and not window_pids.isdisjoint(ids))
     return result
 
-def processes(name):
-    if WIN or not Path('/proc').exists():return []
-    ans=[]
+def process_groups():
+    """Read each executable once, even with every application visible."""
+    groups={name:[] for name in TOOLS}
+    if WIN or not Path('/proc').exists():return groups
+    paths={exe:name for name,executables in TOOLS.items() for exe in executables}
+    uid=os.getuid()
     for f in Path('/proc').glob('[0-9]*/exe'):
         try:
-            if f.stat(follow_symlinks=False).st_uid==os.getuid() and f.resolve().name.lower() in TOOLS[name]:ans.append(int(f.parent.name))
-        except OSError:pass
-    return ans
+            if f.stat(follow_symlinks=False).st_uid!=uid:continue
+            name=paths.get(f.resolve().name.lower())
+            if name:groups[name].append(int(f.parent.name))
+        except (OSError,RuntimeError):pass
+    return groups
+
+def processes(name):
+    return process_groups()[name]
+
 def app(name,action):
     if name not in TOOLS:raise ValueError('Unknown application.')
     if action in ('startupOn','startupOff'):

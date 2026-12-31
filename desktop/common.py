@@ -113,6 +113,46 @@ def animate(w,prop,start,end,ms=190):
     anim=QPropertyAnimation(w,prop,w);anim.setStartValue(start);anim.setEndValue(end)
     anim.setDuration(ms);anim.setEasingCurve(QEasingCurve.Type.OutCubic);w._fadeAnim=anim;anim.start()
 
+class LevelWrites(QObject):
+    """Keep the last requested value per device, even after a page closes."""
+    started=pyqtSignal(str)
+    settled=pyqtSignal(str,str)
+
+    def __init__(self,api):
+        super().__init__(api if isinstance(api,QObject) else None)
+        self.api=api
+        self.active={}
+        self.pending={}
+
+    def set(self,key,value):
+        if key not in ('volume','light'):raise ValueError('Unknown device level')
+        if key in self.active:
+            self.pending[key]=value
+            return
+        self.active[key]=value
+        self.started.emit(key)
+        def done(_,error):
+            self.active.pop(key)
+            queued=self.pending.pop(key,None)
+            if queued is not None and (queued!=value or error):
+                self.set(key,queued)
+            else:
+                self.settled.emit(key,error or '')
+        self.api.rpc('systemAction',dict(action=key,value=value),done)
+
+def level_writes(api):
+    if not hasattr(api,'level_writes'):api.level_writes=LevelWrites(api)
+    return api.level_writes
+
+def power_choices(status):
+    """Use the profiles reported by Power & battery, including on two-mode laptops."""
+    if not status or not status.get('profile'):return []
+    # Older status responses reported only the current mode. Require explicit
+    # support for Performance and honor an empty list from a failed probe.
+    modes=status.get('modes',('power-saver','balanced'))
+    return [(key,title) for key,title in (('power-saver','Power saver'),('balanced','Balanced'),
+                                         ('performance','Performance')) if key in modes]
+
 class Api(QObject):
     changed=pyqtSignal(str)
     delivered=pyqtSignal(object,object,str)

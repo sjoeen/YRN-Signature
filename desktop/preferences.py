@@ -145,8 +145,13 @@ class DevicePage(QWidget):
         super().__init__()
         self.api=api
         self.topic=topic
-        self.pending=None
+        self.level_key={'Display':'light','Sound':'volume'}.get(topic)
+        self.level_field=None
+        self.mutes={}
+        self.shape=None
+        self.levels=level_writes(api)
         self.writing=False
+        self.reading=False
         self.revision=0
         layout=QVBoxLayout(self);layout.setContentsMargins(0,0,0,0)
         self.note=label('','caption')
@@ -159,21 +164,74 @@ class DevicePage(QWidget):
         if topic!='Storage' and (backend.DEV or os.getenv('ION_LIVE')!='1'):
             self.note.setText('Device controls are available on the live desktop.')
             self.retry.hide()
-        else:self.refresh()
+        else:
+            if topic in ('Display','Sound','Microphone'):
+                self.poll=QTimer(self,interval=2400)
+                self.poll.timeout.connect(self.poll_levels)
+                self.poll.start()
+                self.levels.started.connect(self.level_started)
+                self.levels.settled.connect(self.level_settled)
+            self.refresh()
 
-    def refresh(self,warning=''):
+    def level_started(self,key):
+        if key!=self.level_key or self.writing:return
+        self.revision+=1
+        self.retry.setEnabled(False)
+        self.note.setText('Applying…')
+
+    def level_settled(self,key,error):
+        if key==self.level_key and not self.writing:self.refresh(error)
+
+    def dragging(self):
+        return self.level_field is not None and self.level_field[0].isSliderDown()
+
+    def poll_levels(self):
+        if self.isVisible() and not self.reading and self.retry.isEnabled() and not self.dragging():
+            self.refresh(quiet=True)
+
+    def sync_levels(self,data):
+        """Refresh values in place so keyboard focus and active drags survive."""
+        if self.topic not in ('Display','Sound','Microphone'):return False
+        shape=(bool(data.get('light')),bool(data.get('volume')),bool(data.get('mic')),data.get('outputs'))
+        if shape!=self.shape:
+            self.shape=shape
+            return False
+        if self.level_field:
+            slider,pct=self.level_field
+            n=data[self.level_key][2 if self.level_key=='light' else 0]
+            with QSignalBlocker(slider):slider.setValue(n)
+            pct.setText(f'{n}%')
+        for key,toggle in self.mutes.items():
+            state=bool(data['volume' if key=='mute' else 'mic'][1])
+            if toggle.isChecked()!=state:
+                with QSignalBlocker(toggle):toggle.setChecked(state)
+                toggle.slide(state)
+        return True
+
+    def refresh(self,warning='',quiet=False):
+        if self.level_key in self.levels.active:
+            self.level_started(self.level_key)
+            return
         self.revision+=1
         rev=self.revision
-        self.retry.setEnabled(False)
-        self.note.setText(warning or 'Checking…')
+        self.reading=True
+        if not quiet:
+            self.retry.setEnabled(False)
+            self.note.setText(warning or 'Checking…')
         def received(data,error):
             if sip.isdeleted(self) or rev!=self.revision:return
+            self.reading=False
             self.retry.setEnabled(True)
             self.pane.setEnabled(True)
+            self.note.setText(warning or error or 'Current settings')
+            if self.dragging():return
+            if not error and data and self.sync_levels(data):return
+            if error or not data:self.shape=None
+            self.level_field=None
+            self.mutes.clear()
             focus=QApplication.focusWidget()
             key=focus.accessibleName() if focus and self.pane.isAncestorOf(focus) else ''
             clear(self.box)
-            self.note.setText(warning or error or 'Current settings')
             if error or not data:return
             self.render(data)
             if key:
@@ -183,24 +241,18 @@ class DevicePage(QWidget):
         self.api.rpc('systemStatus',dict(page='settings/'+self.topic),received)
 
     def apply(self,action,value):
-        if self.writing:
-            if action in ('light','volume'):self.pending=(action,value)
+        if self.writing:return
+        if action in ('light','volume'):
+            self.levels.set(action,value)
             return
         self.writing=True
         self.revision+=1
         self.retry.setEnabled(False)
         self.note.setText('Applying…')
-        if action not in ('light','volume'):self.pane.setEnabled(False)
-        else:
-            for w in self.pane.findChildren(QAbstractButton)+self.pane.findChildren(QComboBox):
-                w.setEnabled(False)
+        self.pane.setEnabled(False)
         def done(result,error):
             if sip.isdeleted(self):return
             self.writing=False
-            if self.pending:
-                request,self.pending=self.pending,None
-                self.apply(*request)
-                return
             if not self.isVisible():return
             if action in ('wifi','bt','connect','pair'):self.api.host.indicator.refresh()
             self.refresh(error)
@@ -213,6 +265,7 @@ class DevicePage(QWidget):
         slider.setAccessibleName(title)
         slider.setValue(n);slider.setTracking(False)
         pct=label(f'{n}%','caption');pct.setFixedWidth(40)
+        self.level_field=slider,pct
         slider.sliderMoved.connect(lambda v:pct.setText(f'{v}%'))
         slider.valueChanged.connect(lambda v:(pct.setText(f'{v}%'),self.apply(action,v)))
         panel=QWidget();line=QHBoxLayout(panel);line.setContentsMargins(0,0,0,0)
@@ -221,6 +274,7 @@ class DevicePage(QWidget):
 
     def switch(self,title,action,enabled,detail='',available=True):
         toggle=Switch(self.api,title,enabled,lambda v:self.apply(action,v))
+        if action in ('mute','mic'):self.mutes[action]=toggle
         toggle.setEnabled(available)
         option(self.box,title,detail,toggle)
 

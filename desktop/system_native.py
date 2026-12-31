@@ -137,7 +137,7 @@ def set_night(bus,value):
                 state=night_status(bus)
                 if state['enabled']==enabled and (not enabled or
                         (state['manual'] and (state['inhibited'] or
-                         (state['running'] and abs(state['target']-kelvin)<=25)))):
+                         (state['running'] and state['target']==kelvin)))):
                     return state
                 time.sleep(.05)
             raise ValueError('KDE did not confirm the new Night Light setting.')
