@@ -51,6 +51,7 @@ def _available(host):
 
 def restore_group(host,group,ids):
     """Validate a reviewed selection again before altering any window."""
+    host.links.flush_status()
     if group not in saved_groups(host.api):return 'This saved group has changed. Go back and select it again.'
     if len(host.board)>=6:return 'Close a widget to make room, then try again.'
     if len(ids)!=len(group['apps']) or not all(isinstance(i,str) and i for i in ids):

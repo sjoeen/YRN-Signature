@@ -355,9 +355,15 @@ class Desktop(Workspace,Panels,QWidget):
         if key=='plain':self.update()
     def _covered_control(self,widget):
         # An empty QListWidget is falsy but remains a keyboard target.
-        if not self.free or self.full or widget is None or widget is self.area:return False
+        if widget is None or widget is self.area:return False
         if not self.area.isAncestorOf(widget):return False
-        hit=self.area.childAt(widget.mapTo(self.area,widget.rect().center()))
+        point=widget.rect().center()
+        # A hover card can cover a button in any layout. Keep typing in
+        # editors uninterrupted and ignore transparent space between cards.
+        if self.shelf.isVisible() and isinstance(widget,QAbstractButton):
+            if self.shelf.childAt(widget.mapTo(self,point)-self.shelf.pos()) is not None:return True
+        if not self.free or self.full:return False
+        hit=self.area.childAt(widget.mapTo(self.area,point))
         return any((tile is hit or tile.isAncestorOf(hit)) and
                    tile is not widget and not tile.isAncestorOf(widget)
                    for tile in self.tiles.values())
@@ -374,7 +380,7 @@ class Desktop(Workspace,Panels,QWidget):
         return True
     def focusNextPrevChild(self,forward):
         center=getattr(self,'center',None)
-        if not center or sip.isdeleted(center) or not self.free or self.full:
+        if not center or sip.isdeleted(center) or ((not self.free or self.full) and not self.shelf.isVisible()):
             return super().focusNextPrevChild(forward)
         start=self.focusWidget()
         if start is None:start=self
@@ -400,8 +406,14 @@ class Desktop(Workspace,Panels,QWidget):
         return skipped or super().focusNextPrevChild(forward)
     def eventFilter(self,obj,e):
         if self.shelf.isVisible():
-            if e.type()==QEvent.Type.KeyPress and e.key()==Key.Key_Escape:
-                self.shelf.dismiss();return True
+            if obj is self.shelf and e.type() in (QEvent.Type.Show,QEvent.Type.Move):
+                self._clear_covered_focus()
+            if e.type()==QEvent.Type.Show and (obj is self.modal or obj is self.center):
+                # A panel takes over from the previews. Controls must return
+                # to the icon, not to a card that dismissal is about to delete.
+                if obj is self.center and self.shelf.isAncestorOf(getattr(obj,'return_focus',None)):
+                    obj.return_focus=self.shelf.anchor
+                self.shelf.dismiss()
             if e.type()==QEvent.Type.MouseButtonPress and isinstance(obj,QWidget) and obj!=self.shelf and not self.shelf.isAncestorOf(obj):
                 self.shelf.dismiss()
         if (e.type()==QEvent.Type.MouseButtonPress and isinstance(obj,QWidget)
@@ -422,6 +434,14 @@ class Desktop(Workspace,Panels,QWidget):
                 parent=parent.parentWidget()
         if e.type()==QEvent.Type.KeyPress and QApplication.activeModalWidget() is None and QApplication.activePopupWidget() is None:
             m=e.modifiers();k=e.key()
+            if k==Key.Key_Escape:
+                # Qt sends the key to the window handle before its focus
+                # widget. Let a separate dialog handle its own Escape.
+                target=obj.window() if isinstance(obj,QWidget) else obj
+                if target is self or target is self.windowHandle():
+                    if self.shelf.isVisible():self.shelf.dismiss();return True
+                elif target is not self.center and target is not self.center.windowHandle():
+                    return False
             focused=QApplication.focusWidget()
             # An external activation can raise a tile without requesting Qt
             # focus. Never send the next keystroke through it to a hidden tile.
@@ -782,6 +802,7 @@ class Desktop(Workspace,Panels,QWidget):
             if len(self.board)>=6:self.toast('Six widgets are open. Close one to add another.');return
             self.board.append(name);self.full=name
         focused=self.focusWidget()
+        if self.full:self._keep_browsers_hidden((self.full,))
         self.current=name;self.reconcile()
         self._raise_opened_tile(name,focused)
     def _raise_opened_tile(self,name,focused):
@@ -798,6 +819,7 @@ class Desktop(Workspace,Panels,QWidget):
         self.minimized.discard(name)
         focused=self.focusWidget()
         self.current=name;self.full='' if self.full==name else name
+        if self.full:self._keep_browsers_hidden((name,))
         self.arrange(True)
         self._raise_opened_tile(name,focused)
     def tile_at(self,g):
@@ -812,7 +834,9 @@ class Desktop(Workspace,Panels,QWidget):
     def dismiss_all(self):
         self.board=[];self.parked.clear();self.full='';self.clean=False;self.close_panel();self.reconcile()
     def hide_tiles(self):
-        self.close_panel();self.clean=not self.clean;self.arrange(True)
+        self.close_panel();self.clean=not self.clean
+        self._keep_browsers_hidden(() if self.clean else (self.full,) if self.full else self.layout_board)
+        self.arrange(True)
     def closeEvent(self,e):
         # KWin sends a close request to the focused desktop layer on Alt+F4.
         # Let real application windows keep their normal close and save prompts.

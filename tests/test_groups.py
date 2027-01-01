@@ -1,4 +1,4 @@
-import sys,os
+import json,sys,os
 from pathlib import Path
 sys.path.insert(0,str(Path('desktop').resolve()))
 from common import *
@@ -56,8 +56,47 @@ def validate():
   assert not saved_groups(api)
  api.data.pop('windowGroupsV1',None)
  print('PASS corrupt settings and unsafe IDs rejected')
+def stale_tab_clicks():
+ windows=[rec(i) for i in (41,42,43)]
+ a,b,c=[w['id'] for w in windows]
+ l._watching=True
+ def open_tabs():
+  l._set(windows)
+  for w in windows:h.join_window(w)
+  body=h.tiles['Window'].body
+  body.select(b);wait(110);moves.clear()
+  return body,body.tabs
+ def closing(wid):
+  l._receive(json.dumps([[w['id'],w['title'],w['desktop'],w['wmclass'],False,w['id']!=b]
+                         for w in windows if w['id']!=wid]))
+  assert l._events.isActive()
+ body,bar=open_tabs()
+ closing(b)
+ QTest.mouseClick(bar,Qt.MouseButton.MiddleButton,pos=bar.tabRect(1).center())
+ assert body.members==[a,c] and l.bound_id(body)==a
+ assert not any(c in move for move in moves)
+ h.dismiss_all();wait()
+ body,bar=open_tabs()
+ closing(a)
+ QTest.mouseClick(bar,Qt.MouseButton.LeftButton,pos=bar.tabRect(1).center())
+ assert body.members==[b,c] and body.wid==l.bound_id(body)==b
+ assert not any(move.get(b)=='minimize' for move in moves)
+ h.dismiss_all();wait()
+ body,bar=open_tabs()
+ point=bar.tabRect(0).center()
+ QTest.mousePress(bar,Qt.MouseButton.MiddleButton,pos=point)
+ closing(a);l.flush_status()
+ QTest.mouseRelease(bar,Qt.MouseButton.MiddleButton,pos=point)
+ assert body.members==[b,c] and body.wid==b
+ QTest.mouseClick(bar,Qt.MouseButton.LeftButton,pos=bar.tabRect(1).center())
+ assert body.wid==c
+ QTest.mouseClick(bar,Qt.MouseButton.MiddleButton,pos=bar.tabRect(0).center())
+ assert body.members==[c] and body.wid==c
+ h.dismiss_all();wait();l._watching=False;l._set([])
+ print('PASS tab clicks stay with the original window through queued closes and mid-click updates')
 start()
 validate()
+stale_tab_clicks()
 groups()
 assert any('first window group' in w.text() for w in c.group_panel.findChildren(QLabel))
 click(c.groups_button);assert c.query.isVisible()

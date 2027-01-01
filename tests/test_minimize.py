@@ -11,7 +11,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QPoint, Qt
 from PyQt6.QtGui import QKeySequence
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QLineEdit, QToolButton
+from PyQt6.QtWidgets import QApplication, QDialog, QLineEdit, QToolButton
 
 app = QApplication(['Workspace'])
 assert backend.DEV and app.platformName() == 'offscreen'
@@ -375,6 +375,87 @@ with tempfile.TemporaryDirectory() as home:
     desk.dismiss_all()
     flush()
     print('PASS external activation cannot send Space through to an obscured timer')
+
+    # Hover previews don't normally take keyboard focus. Put a timer's Close
+    # under the second card, with a separate editor still exposed on the right.
+    desk.open('Today', True)
+    desk.duplicate('Today')
+    desk.open('Focus', True)
+    anchor = next(b for b in desk.buttons if b.name == 'Today')
+    hover = anchor.mapTo(desk, anchor.rect().center())
+    desk.bounds.update(Today=[.52, .1, .42, .5],
+                       Focus=[.015, (hover.y() - 30) / desk.area.height(), .23, .56])
+    desk.bounds['Today#2'] = [.52, .62, .42, .34]
+    desk.arrange()
+    flush()
+    timer = desk.tiles['Focus'].body
+    click(timer.action)
+    close = action('Focus', 'Close')
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Backtab)
+    assert close.hasFocus()
+    QTest.keyPress(desk.windowHandle(), Qt.Key.Key_Space)
+    assert close.isDown()
+
+    def hover_today():
+        QTest.mouseMove(desk.windowHandle(), QPoint(1100, 700))
+        QTest.mouseMove(desk.windowHandle(), hover)
+        assert desk.shelf.delay.isActive()
+        desk.shelf.delay.stop()
+        desk.shelf.delay.timeout.emit()
+        flush()
+        assert desk.childAt(close.mapTo(desk, close.rect().center())) is desk.shelf.cards[1]
+
+    hover_today()
+    assert not close.hasFocus() and not close.isDown()
+    QTest.keyRelease(desk.windowHandle(), Qt.Key.Key_Space)
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Space)
+    flush()
+    assert desk.tiles['Focus'].body is timer and timer.timer.isActive()
+    timer.action.setFocus()
+    for key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+        assert close not in tab_cycle(key)
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Escape)
+    draft = desk.tiles['Today'].body.input
+    draft.setFocus()
+    hover_today()
+    assert draft.hasFocus()
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_X)
+    assert draft.text() == 'x' and desk.shelf.isVisible()
+    QTest.keySequence(desk.windowHandle(), QKeySequence('Ctrl+K'))
+    assert desk.panel and not desk.shelf.isVisible()
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Escape)
+    assert not desk.panel
+    anchor.setFocus()
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Space)
+    assert desk.shelf.cards[0].hasFocus()
+    QTest.keySequence(desk.windowHandle(), QKeySequence('Ctrl+Alt+C'))
+    assert desk.center.isVisible() and not desk.shelf.isVisible()
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Escape)
+    assert not desk.center.isVisible() and anchor.hasFocus()
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Space)
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Right)
+    assert desk.shelf.cards[1].hasFocus()
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Return)
+    assert desk.current == 'Today#2' and not desk.shelf.isVisible()
+    # One Escape closes only the topmost target, including native key delivery.
+    desk.expand('Focus')
+    anchor.setFocus()
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Space)
+    assert desk.shelf.isVisible()
+    dialog = QDialog(timer)
+    dialog.show()
+    dialog.activateWindow()
+    flush()
+    QTest.keyClick(dialog.windowHandle(), Qt.Key.Key_Escape)
+    assert not dialog.isVisible() and desk.shelf.isVisible() and desk.full == 'Focus'
+    dialog.deleteLater()
+    desk.activateWindow()
+    flush()
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Escape)
+    assert not desk.shelf.isVisible() and desk.full == 'Focus'
+    desk.dismiss_all()
+    flush()
+    print('PASS hover previews disarm hidden buttons and preserve editor and preview navigation')
 
     # Qt's next tab stop may be a button on a completely covered floating tile.
     for _ in range(4):

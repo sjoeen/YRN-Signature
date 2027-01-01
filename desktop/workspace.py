@@ -105,6 +105,13 @@ class Workspace:
             if wid and self.links.bound_id(tile.body)==wid:result[wid]=key
         return result
 
+    def _keep_browsers_hidden(self,visible):
+        # A native activation may already be queued when the user chooses a
+        # layout. A tile that stays hidden will not receive another hideEvent.
+        for wid,key in self.browser_windows().items():
+            if key not in visible and self.tiles[key].isHidden():
+                self.links.park(wid)
+
     def _browser_activation(self):
         # Alt+Tab can restore the native client while its tile is minimized.
         # A title change or a rail rebuild must never undo a minimization.
@@ -119,12 +126,16 @@ class Workspace:
         else:self._show_browser(active)
 
     def _show_browser(self,active,*,deferred=False):
-        if deferred and (sip.isdeleted(self) or self._active_window!=active or active in self.links._parked):return
+        if deferred and (sip.isdeleted(self) or self._active_window!=active):return
+        # While several windows are minimizing, KWin briefly focuses the next
+        # one. Wait for the requested hide to take effect before restoring it.
+        if active in self.links._pending_hide:return
         key=self.browser_windows().get(active)
         if not key:return
+        hidden=self.clean or key in self.parked or (self.full and self.full!=key)
         # Hide widgets, maximize and a new layout also supersede a queued
         # activation of another copy. Its already hidden tile got no hideEvent.
-        if deferred and (self.clean or key in self.parked or (self.full and self.full!=key)):
+        if deferred and hidden:
             self.links.park(active)
             return
         if key in self.minimized or self.clean or (self.full and self.full!=key):
@@ -196,6 +207,7 @@ class Workspace:
         self.toast(caption(k)+' opened')
 
     def present_window(self,wid):
+        self.links.flush_status()
         if not self.links._known(wid):return False
         key=self.browser_windows().get(wid)
         if key:
@@ -214,7 +226,10 @@ class Workspace:
     def join_window(self,record,separate=False,target=None):
         self.close_panel()
         if self.center.isVisible():self.center.dismiss()
-        if record['id'] not in {w['id'] for w in self.links.windows}:
+        self.links.flush_status()
+        wid=record['id']
+        record=next((w for w in self.links.windows if w['id']==wid),None)
+        if not record:
             self.toast('That window is no longer available.');return
         if record['id'] in self.browser_windows() or any(record['id'] in self.tiles[k].body.members for k in self.linked):
             self.present_window(record['id']);return
@@ -240,6 +255,7 @@ class Workspace:
             self.toast('Window linking is unavailable. Try again from the desktop.')
 
     def external_tab(self,wid,step):
+        self.links.flush_status()
         if not self.links._known(wid):
             self.toast('That window has closed.');return
         # Process one request at a time to avoid racing the selected tab.
@@ -310,6 +326,7 @@ class Workspace:
         self.clean=False
         if self.full:self.full=key
         self.current=key
+        if focus and self.full:self._keep_browsers_hidden((key,))
         self.arrange(animated=focus)
         if not focus:
             # KWin has already activated this client. Never request focus back.

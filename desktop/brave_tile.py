@@ -128,7 +128,7 @@ class BraveTile(Browser):
             # was minimized. An explicit activation restores the tile instead.
             if any(w['id'] == self.window_id and not w['active'] and not w['minimized']
                    for w in self.links.windows):
-                self.links.park(self.window_id)
+                self.links.park(self.window_id, background=True)
             return
         if not self.ticket or not self.isVisible():
             return

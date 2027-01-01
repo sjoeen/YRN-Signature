@@ -491,6 +491,7 @@ class WindowLinks(QObject):
         self._bound=weakref.WeakKeyDictionary()
         self._last={}
         self._parked=set()
+        self._pending_hide=set()
         self.parking_window=None
         self._pending_fit=weakref.WeakKeyDictionary()
         self._latest=""
@@ -719,20 +720,25 @@ if (home && !homeLocked()) {
         self._unlisted=unlisted
         self._set(result)
 
+    def flush_status(self):
+        """Apply any queued KWin changes before acting on a window or tab."""
+        if self.live and self._watching and self._events.isActive():
+            self._events.stop()
+            self._update()
+
     def snapshot_ids(self):
         """Return the latest IDs, or None until the observer has supplied a valid list."""
         if not self.live or not self._watching:return None
-        if self._events.isActive():
-            self._events.stop()
-            self._update()
+        self.flush_status()
         if not self._latest:return None
         return self._unlisted.union(w['id'] for w in self.windows)
 
     def _set(self,items):
         items=list({record["id"]:record for record in items}.values())
         if items==self.windows:return
-        restored={w['id'] for w in items if not w['minimized']}
-        restored.intersection_update(w['id'] for w in self.windows if w['minimized'])
+        visible={w['id'] for w in items if not w['minimized']}
+        self._pending_hide.intersection_update(visible)
+        restored=visible.intersection(w['id'] for w in self.windows if w['minimized'])
         self._parked.difference_update(restored)
         self.windows=items
         ids={w['id'] for w in items}
@@ -771,6 +777,7 @@ if (home && !homeLocked()) {
 
     def request_close(self,wid):
         # The client may cancel its save prompt. Only the observer removes it.
+        self.flush_status()
         if not self._known(wid):return False
         try:
             _script(_move_code({wid:'close'}),'ion-window-close-'+uuid.uuid4().hex)
@@ -781,19 +788,26 @@ if (home && !homeLocked()) {
 
     def _restored(self,ids):
         # A second tab switch can arrive before the next coalesced KWin event.
+        self._pending_hide.difference_update(ids)
         self._parked.difference_update(ids)
         self.windows=[dict(w,minimized=False) if w['id'] in ids and w['minimized'] else w for w in self.windows]
 
-    def park(self,wid):
+    def park(self,wid,*,background=False):
         if self._events.isActive():
             # Observe Home's latest ownership before parking. The pending
             # activation predates this hide and must not undo it synchronously.
             self.parking_window=wid
-            try:self.snapshot_ids()
+            try:self.flush_status()
             finally:self.parking_window=None
-        if (self._known(wid) and wid not in self._parked and
-                any(w['id']==wid and (not w['minimized'] or w.get('tucked')) for w in self.windows)):
-            if self._move({wid:'minimize'}):self._parked.add(wid)
+        if not self._known(wid):return
+        record=next(w for w in self.windows if w['id']==wid)
+        if record['minimized'] and not record.get('tucked'):return
+        if wid not in self._parked and self._move({wid:'minimize'}):self._parked.add(wid)
+        # Ignore transient focus until KWin acknowledges an explicit hide.
+        # Home-tucked windows are already minimized. A background restore
+        # may still be followed by a real activation.
+        if not background and not record['minimized'] and wid in self._parked:
+            self._pending_hide.add(wid)
 
     def release_parked(self,ids):
         # Only undo minimizations explicitly made by this window group.
@@ -886,7 +900,8 @@ if (home && !homeLocked()) {
 
     def fit(self,widget):
         wid=self._bound.get(widget)
-        if not self._known(wid):return False
+        self.flush_status()
+        if self._bound.get(widget)!=wid or not self._known(wid):return False
         rect=self._box(widget)
         if not rect:return False
         placed=self._move({wid:rect+[True]})

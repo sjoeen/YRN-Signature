@@ -122,6 +122,7 @@ class Panels:
             self.layouts('✓   Layouts updated')
         def apply(item,minimized=(),current=None):
             board=saved_board(item.get('board',[]))
+            self._keep_browsers_hidden(set(board).difference(minimized))
             # A preset replaces the board, but must never terminate a shell or lose a draft.
             self.parked={k:self.parked.get(k,self.bounds.get(k))
                          for k in self.live_sessions() if k not in board}

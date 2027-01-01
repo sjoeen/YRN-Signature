@@ -6,6 +6,7 @@ class WindowBar(QTabBar):
     def __init__(self,workspace):
         super().__init__()
         self.workspace=workspace
+        self._detach_wid=None
         self.setDocumentMode(True)
         self.setDrawBase(False)
         self.setExpanding(False)
@@ -33,10 +34,22 @@ class WindowBar(QTabBar):
                 e.accept();return
         self.setCurrentIndex((self.currentIndex()-d)%self.count())
         e.accept()
+    def mousePressEvent(self,e):
+        index=self.tabAt(e.position().toPoint())
+        if e.button()==Qt.MouseButton.MiddleButton:
+            self._detach_wid=self.tabData(index) if index>=0 else None
+            e.accept();return
+        if e.button()==Qt.MouseButton.LeftButton and index>=0 and index==self.currentIndex():
+            # Qt normally resolves the index again after tabBarClicked. A refit
+            # can consume a pending close and put a different tab at that point.
+            self.tabBarClicked.emit(index)
+            e.accept();return
+        super().mousePressEvent(e)
     def mouseReleaseEvent(self,e):
         if e.button()==Qt.MouseButton.MiddleButton:
+            wid,self._detach_wid=self._detach_wid,None
             index=self.tabAt(e.position().toPoint())
-            if index>=0:self.workspace.detach(self.tabData(index))
+            if wid and index>=0 and self.tabData(index)==wid:self.workspace.detach(wid)
             e.accept()
         else:super().mouseReleaseEvent(e)
 
@@ -98,6 +111,7 @@ class LinkedWindow(QWidget):
 
     def save_tabs(self):
         if self.dead:return
+        self.host.links.flush_status()
         if current_group(self) in saved_groups(self.host.api):
             self.update_pin()
             self.host.center.open_page('Apps')
@@ -145,8 +159,12 @@ class LinkedWindow(QWidget):
         self.members=[v for v in self.members if v in records]
         previous=self._observed
         self._observed=next((v for v in self.members if records[v]['active'] and not records[v]['minimized']),None)
+        # A status flushed as the group hides can report another tab coming
+        # forward. Park it too, keeping the binding that is being hidden.
+        if self._observed and self._observed!=self.wid and self.host.links.parking_window==self.wid:
+            self.host.links.park(self._observed)
         # Alt+Tab and KDE's overview can bring an inactive member forward.
-        if (self._observed and self._observed not in (previous,self.wid) and self.isVisible()
+        elif (self._observed and self._observed not in (previous,self.wid) and self.isVisible()
                 and self not in self.host.links._pending_fit):
             self.select(self._observed)
             return
@@ -158,6 +176,9 @@ class LinkedWindow(QWidget):
     def select(self,wid):
         if self.dead:return False
         links=self.host.links
+        # A close can still be queued when a tab or Fit action is clicked.
+        # Refresh while the old binding and member list are still consistent.
+        links.flush_status()
         if not links._known(wid):return False
         if wid!=self.wid or not self.members:
             old=self.wid
@@ -172,6 +193,7 @@ class LinkedWindow(QWidget):
 
     def detach(self,wid):
         if self.dead:return
+        self.host.links.flush_status()
         if wid in self.members:self.members.remove(wid)
         self.host.links.release_parked([wid])
         if not self.members:
