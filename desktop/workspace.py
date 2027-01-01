@@ -174,12 +174,16 @@ class Workspace:
             self.extras=extras
             self.unpinned=unpinned
             self.redraw_rail()
+        else:self._refresh_rail_hints()
+
+    def _refresh_rail_hints(self):
+        # Reuse the current groups after a shortcut change or a pin move.
         for b in self.buttons:
             items=self.groups.get(b.name,[])
             if items:
                 names='\n'.join(str(w['title'])[:75] for w in items[:6])
                 b.setToolTip('Windows\n'+names.replace('<','‹')+'\nCtrl+wheel to switch supported app tabs')
-            elif b.pin:
+            elif b.pin or b.name in self.unpinned:
                 b.setToolTip(b.name+'   ·   Middle-click for another widget' if b.name in TILES else b.name)
             b.update()
 

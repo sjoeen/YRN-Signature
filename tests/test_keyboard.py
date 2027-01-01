@@ -23,7 +23,7 @@ def rec(i,app='firefox',title=None):
 def start():
  global h,api,l,c
  api=Api(Path.home())
- api.data.update(board=[],pins=['Browser','Notes','Files','Terminal','Teams','Gmail'],motion=False,free=False)
+ api.data=dict(board=[],pins=['Browser','Notes','Files','Terminal','Teams','Gmail'],motion=False,free=False)
  api.rpc=lambda *args:calls.append(args)
  h=desktop.Desktop(api);h.resize(1300,820);h.show();h.activateWindow();h.poll.stop()
  l=h.links;l.live=True;l._move=lambda v:moves.append(v.copy()) or True
@@ -201,12 +201,31 @@ def check_modal_controls():
  notes.editor.reject();wait()
  print('PASS separate Controls layer ignores modified Space during a modal edit and accepts plain Space')
 start()
-pins={b.name:b for b in h.buttons if b.pin}
-assert 'another widget' in pins['Notes'].toolTip() and 'another widget' in pins['Gmail'].toolTip()
-assert pins['Teams'].toolTip()=='Teams'
-QTest.mouseClick(pins['Teams'],Qt.MouseButton.MiddleButton)
+def rail_button(name):
+ return next(b for b in h.buttons if b.name==name)
+def check_hints():
+ for name in ('Notes','Gmail'):
+  assert 'another widget' in rail_button(name).toolTip()
+ assert rail_button('Teams').toolTip()=='Teams'
+ assert '‹Draft>' in rail_button('Browser').toolTip()
+l._set([dict(rec(30,title='<Draft>'),active=True)])
+check_hints()
+QTest.mouseClick(rail_button('Teams'),Qt.MouseButton.MiddleButton)
 assert ('app',dict(name='Teams',action='start')) in calls and not h.board
 check_shortcuts()
+check_hints()  # Saving shortcuts rebuilds the rail even without new window data.
+QTest.keyClick(rail_button('Notes'),Qt.Key.Key_Up,MOD.ControlModifier);wait()
+assert h.pins[0]=='Notes'
+check_hints()
+h.open('Today')
+l._set([rec(30,title='Renamed'),rec(29,'teams','In a call'),rec(28,'today','Schedule')])
+assert 'Renamed' in rail_button('Browser').toolTip() and 'In a call' in rail_button('Teams').toolTip()
+assert 'Schedule' in rail_button('Today').toolTip()
+l._set([])
+assert 'another widget' in rail_button('Browser').toolTip() and rail_button('Teams').toolTip()=='Teams'
+assert 'another widget' in rail_button('Today').toolTip()
+h.remove('Today');wait()
+print('PASS pin hints and running titles survive shortcut saves and keyboard reordering')
 h.resize(352,488);wait(250)
 w=[rec(31),rec(32),rec(33),rec(34,'dolphin')]
 l._set(w)

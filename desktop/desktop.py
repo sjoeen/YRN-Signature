@@ -551,6 +551,7 @@ class Desktop(Workspace,Panels,QWidget):
         self.buttons.append(self.nextPage)
         for key,tip,fn in [('layouts','Desktop layouts',self.layouts),('alerts','Notifications',lambda:self.center.open_page('Alerts')),('Performance','Performance',lambda:self.open('Performance')),('settings','Settings',self.settings)]:
             self.buttons.append(IconButton(self,key,tip,fn))
+        self._refresh_rail_hints()
         self.place_rail()
     def next_rail_page(self):
         self.railPage+=1
