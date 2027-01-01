@@ -104,6 +104,63 @@ def include_flatpak_apps(home):
     if exports not in dirs:
         os.environ['XDG_DATA_DIRS']=os.pathsep.join([*dirs,exports])
 
+def activate_update(current):
+    """Publish a staged release only after acquiring the desktop instance lock."""
+    if not any(current.glob('.ion-entry-*')):return
+    import fcntl
+    fd=os.open(current.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX)
+        _activate_update(current)
+    finally:os.close(fd)
+
+def _activate_update(current):
+    import ctypes
+    import hashlib
+    import json
+    import re
+    saved=list(current.glob('.ion-entry-*'))
+    if not saved:return
+    # The update changes only ion_native.py in a running install. All lazy
+    # imports of the previous instance keep using that instance's modules.
+    if len(saved)!=1 or not re.fullmatch(r'\.ion-entry-[0-9]{8}-[0-9]{6}',saved[0].name):
+        raise SystemExit('Unexpected YRN update marker.')
+    original=saved[0]
+    other=current.parent/('previous-'+original.name.removeprefix('.ion-entry-'))
+    entry=current/'ion_native.py'
+    if original.is_symlink() or original.stat().st_uid!=os.getuid():
+        raise SystemExit('Unexpected YRN backup launcher.')
+    if original.samefile(entry):
+        original.unlink()
+        return
+    try:
+        for item in (other, other/'.ion-managed', other/'ion_native.py'):
+            if item.is_symlink() or item.stat().st_uid!=os.getuid():
+                raise OSError('Unexpected YRN update path')
+        if not (other/'.ion-managed').is_file() or entry.read_bytes()!=(other/'ion_native.py').read_bytes():
+            raise OSError('The staged YRN launcher changed')
+        expected=json.loads((other/'.ion-managed').read_bytes())
+        files={}
+        for path in other.rglob('*'):
+            if path.is_symlink():raise OSError('Linked file in the staged YRN package')
+            if path!=other/'.ion-managed' and path.is_file():
+                files[str(path.relative_to(other))]=hashlib.sha256(path.read_bytes()).hexdigest()
+        if files!=expected:raise OSError('The staged YRN package changed')
+        rename=ctypes.CDLL(None,use_errno=True).renameat2
+        rename.argtypes=[ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint]
+        rename.restype=ctypes.c_int
+        if rename(-100,os.fsencode(other),-100,os.fsencode(current),2):  # RENAME_EXCHANGE
+            raise OSError(ctypes.get_errno(),os.strerror(ctypes.get_errno()))
+    except (OSError,ValueError,RecursionError) as exc:
+        # An absent or unreadable staged release must not leave a blank desktop.
+        original.replace(entry)
+        print('Keeping previous YRN release:',exc,file=sys.stderr)
+        os.execv(sys.executable,[sys.executable,'-B',str(entry),*sys.argv[1:]])
+    # At this point the active directory is a complete package. A failure to
+    # tidy the rollback copy must not prevent sign-in.
+    try:(other/original.name).replace(other/'ion_native.py')
+    except OSError as exc:print('Previous launcher retained at',other/original.name,exc,file=sys.stderr)
+
 def main():
     live='--desktop' in sys.argv and '--test' not in sys.argv
     if sys.platform!='linux' or os.geteuid()==0:
@@ -115,6 +172,7 @@ def main():
     controls='--controls' in sys.argv
     with (state/'native.lock').open('a+b') as lock:
         if not claim_instance(state,lock,controls):return 0
+        if live:activate_update(Path(__file__).resolve().parent)
         return run_desktop(home,state,live,controls)
 
 def run_desktop(home,state,live,controls):

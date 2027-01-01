@@ -1,5 +1,6 @@
 """Exercise the Linux directory exchange against a disposable installation."""
 import importlib.util
+import fcntl
 import json
 import marshal
 import os
@@ -13,7 +14,9 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'desktop'))
 import deploy
+import ion_native
 
 
 class NextLogin(unittest.TestCase):
@@ -75,6 +78,52 @@ class NextLogin(unittest.TestCase):
         self.assertEqual((self.target/'ion_native.py').read_bytes(),self.old)
         self.assertFalse(self.previous.exists())
 
+    def queue_live(self):
+        stamp='20270101-190000'
+        self.enterContext(patch.object(deploy,'stamp',stamp))
+        self.previous=deploy.folder/('previous-'+stamp)
+        self.saved=self.target/('.ion-entry-'+stamp)
+        shutil.copyfile(ion_native.__file__,self.source/'ion_native.py')
+        old_entry=(self.target/'ion_native.py').stat()
+        with (self.state.parent/'native.lock').open('a+b') as owner:
+            fcntl.flock(owner,fcntl.LOCK_EX)
+            self.install()
+            self.assertEqual((self.target/'backend.py').read_bytes(),self.old)
+            self.assertEqual((self.previous/'backend.py').read_bytes(),self.new)
+            self.assertTrue(os.path.samestat(old_entry,self.saved.stat()))
+            self.assertFalse((self.target/'ion_native.py').samefile(self.previous/'ion_native.py'))
+            with self.assertRaisesRegex(SystemExit,'already waiting'):self.install()
+
+    def test_live_deploy_preserves_lazy_imports_until_first_start(self):
+        self.queue_live()
+        ion_native.activate_update(self.target)
+        self.assertEqual((self.target/'desktop.py').read_bytes(),self.new)
+        self.assertEqual((self.previous/'desktop.py').read_bytes(),self.old)
+        self.assertEqual((self.previous/'ion_native.py').read_bytes(),self.old)
+        self.assertFalse(list(deploy.folder.glob('*/.ion-entry-*')))
+        ion_native.activate_update(self.target)
+        self.assertEqual((self.target/'desktop.py').read_bytes(),self.new)
+        deploy.exchange(self.previous,self.target)
+        self.assertEqual((self.target/'ion_native.py').read_bytes(),self.old)
+
+    def test_damaged_staged_module_keeps_previous_desktop(self):
+        self.queue_live()
+        (self.previous/'backend.py').write_bytes(b'VERSION = 3\n')
+        with patch.object(os,'execv',side_effect=SystemExit('relaunch')) as launch:
+            with self.assertRaisesRegex(SystemExit,'relaunch'):
+                ion_native.activate_update(self.target)
+        self.assertEqual(launch.call_args.args[1][2],str(self.target/'ion_native.py'))
+        self.assertEqual((self.target/'ion_native.py').read_bytes(),self.old)
+        self.assertEqual((self.target/'backend.py').read_bytes(),self.old)
+        self.assertFalse(self.saved.exists())
+
+    def test_interrupted_preparation_can_be_retried(self):
+        marker=self.target/'.ion-entry-20270101-180000'
+        marker.hardlink_to(self.target/'ion_native.py')
+        self.queue_live()
+        self.assertFalse(marker.exists())
+        self.assertTrue(self.saved.exists())
+
     def test_swap_and_rollback(self):
         loaded=(self.target/'ion_native.py').stat()
         self.install()
@@ -105,6 +154,21 @@ class NextLogin(unittest.TestCase):
             with self.assertRaises(SystemExit):self.install()
             path.write_text(original)
         self.assertFalse(self.archive.exists())
+
+    def test_launchers_must_work_on_kde(self):
+        for path,original in self.launchers.items():
+            blocked=['OnlyShowIn=GNOME;XFCE;', 'NotShowIn=GNOME;KDE;',
+                     f'TryExec={self.source}/missing', 'Hidden=invalid']
+            if path.parent.name=='autostart':blocked.append('X-systemd-skip=true')
+            for key in blocked:
+                with self.subTest(path=path,key=key):
+                    path.write_text(original+key+'\n')
+                    with self.assertRaisesRegex(SystemExit,'workspace launcher'):self.install()
+                    self.unchanged()
+                    self.assertFalse(self.archive.exists())
+            path.write_text(original+'OnlyShowIn=GNOME;KDE;\nTryExec=/usr/bin/python3\n')
+        self.install()
+        self.assertEqual((self.target/'ion_native.py').read_bytes(),self.new)
 
     def test_refuse_linked_bindings_and_marker(self):
         for path in (self.bindings,self.target/'.ion-managed'):
@@ -162,7 +226,10 @@ class NextLogin(unittest.TestCase):
         (self.source/'launcher.py').write_text('def show():\n    from search_grid import Grid\n')
         (self.source/'search_grid.py').write_text('class Grid: pass')
         for name,contents in [('ion_native.py',b''),('launcher.py',b'# Header only\n'),
-                              ('search_grid.py',b'"""Search the grid."""\n')]:
+                              ('search_grid.py',b'"""Search the grid."""\n'),
+                              ('ion_native.py',b'import os,sys\n'),
+                              ('controls.py',b'"""Control panel."""\nfrom common import *\n'),
+                              ('launcher.py',b'from common import *\nimport os\n')]:
             self.check_bad_source(name,contents,name)
 
     def test_invalid_registry_blocks_both_install_paths(self):
@@ -225,6 +292,33 @@ class NextLogin(unittest.TestCase):
         (self.previous/'original').touch()
         with self.assertRaises(FileExistsError):self.install()
         self.assertTrue((self.previous/'original').is_file())
+
+    def test_incomplete_backups_are_never_published(self):
+        for failure in (patch.object(tarfile.TarFile,'add',side_effect=OSError('read failed')),
+                        patch.object(os,'fsync',side_effect=OSError('write failed'))):
+            with failure,self.assertRaises(OSError):self.install()
+            self.unchanged()
+            self.assertEqual(list(self.archive.parent.iterdir()),[])
+        self.install()
+        self.assertEqual(list(self.archive.parent.iterdir()),[self.archive])
+
+    def test_save_during_backup_keeps_a_complete_state_file(self):
+        before=self.state.read_bytes()
+        after=b'{"board":["Terminal","Notes","Browser"]}'
+        member=str(self.state.relative_to(deploy.home))
+        get_info=tarfile.TarFile.gettarinfo
+        def save(tar,*args,**kwargs):
+            info=get_info(tar,*args,**kwargs)
+            if info.name==member:
+                # A running desktop saves by atomically replacing state.json.
+                draft=self.state.with_suffix('.tmp')
+                draft.write_bytes(after)
+                draft.replace(self.state)
+            return info
+        with patch.object(tarfile.TarFile,'gettarinfo',save):self.install()
+        self.assertEqual(self.state.read_bytes(),after)
+        with tarfile.open(self.archive) as backup:
+            self.assertEqual(backup.extractfile(member).read(),before)
 
     def test_exchange_failure(self):
         with patch.object(deploy,'exchange',side_effect=OSError('unsupported filesystem')):

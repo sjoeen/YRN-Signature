@@ -54,17 +54,35 @@ def check_service():
             raise SystemExit('Additional processes are running in the Ion service. Close apps launched from Ion first.')
 
 def backup():
-    (root/'backups').mkdir(mode=0o700,exist_ok=True)
-    if (root/'backups').is_symlink() or (root/'backups').stat().st_uid!=os.getuid():
+    import tempfile
+    directory=root/'backups'
+    directory.mkdir(mode=0o700,exist_ok=True)
+    if directory.is_symlink() or directory.stat().st_uid!=os.getuid():
         raise SystemExit('The backup directory must belong to this user and not be a link.')
-    path=root/'backups'/('before-deploy-'+stamp+'.tar.gz')
-    with tarfile.open(path,'x:gz') as tar:
-        for src in (home/'.config/plasma-org.kde.plasma.desktop-appletsrc',home/'.config/plasmashellrc',
-                    home/'.config/kglobalshortcutsrc',home/'.config/kcminputrc',
-                    home/'.config/gtkrc',home/'.config/gtkrc-2.0',home/'.local/state/ion/state.json',
-                    *[p for p,_ in entries],target):
-            if src.is_file() or src.is_dir():tar.add(src,arcname=str(src.relative_to(home)))
-    path.chmod(0o400)
+    path=directory/('before-deploy-'+stamp+'.tar.gz')
+    with tempfile.NamedTemporaryFile(dir=directory) as draft:
+        with tarfile.open(fileobj=draft,mode='w:gz') as tar:
+            for src in (home/'.config/plasma-org.kde.plasma.desktop-appletsrc',home/'.config/plasmashellrc',
+                        home/'.config/kglobalshortcutsrc',home/'.config/kcminputrc',
+                        home/'.config/gtkrc',home/'.config/gtkrc-2.0',home/'.local/state/ion/state.json',
+                        *[p for p,_ in entries],target):
+                name=str(src.relative_to(home))
+                if src.is_symlink() or src.is_dir():
+                    tar.add(src,arcname=name)
+                elif src.is_file():
+                    # QSaveFile can replace state.json between tar.add's stat and open.
+                    # Read metadata and contents from the same open version.
+                    with os.fdopen(os.open(src,os.O_RDONLY|os.O_NOFOLLOW),'rb') as stream:
+                        info=tar.gettarinfo(arcname=name,fileobj=stream)
+                        tar.addfile(info,stream if info.isreg() else None)
+        draft.flush()
+        os.fchmod(draft.fileno(),0o400)
+        os.fsync(draft.fileno())
+        # Publish only complete archives, without replacing one from another run.
+        os.link(draft.name,path)
+    fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:os.fsync(fd)
+    finally:os.close(fd)
     print('Backup',path,flush=True)
 
 def check_build(stage,legacy):
@@ -75,8 +93,9 @@ def check_build(stage,legacy):
     empty=set()
     for file in stage.glob('*.py'):
         tree=ast.parse(file.read_bytes(),filename=str(file))
-        # Python compiles a truncated module containing only a header or docstring.
-        if all(isinstance(n,ast.Pass) or (isinstance(n,ast.Expr) and isinstance(n.value,ast.Constant))
+        # Python compiles a module cut off after its docstring and imports.
+        if all(isinstance(n,ast.Pass) or (not legacy and isinstance(n,(ast.Import,ast.ImportFrom)))
+               or (isinstance(n,ast.Expr) and isinstance(n.value,ast.Constant))
                for n in tree.body):
             empty.add(file.name)
         for node in ast.walk(tree):
@@ -149,22 +168,33 @@ def build(source,stage,*,legacy=False):
 
 def check_installed():
     """A deferred update must be usable with both launchers exactly as installed."""
-    from configparser import ConfigParser
+    from configparser import ConfigParser,Error
     for d in (folder,target):
         if d.is_symlink() or not d.is_dir() or d.stat().st_uid!=os.getuid():
             raise SystemExit('Expected a private workspace installation. Nothing changed.')
     for path in (target/'.ion-managed',target/'ion_native.py',*(p for p,_ in entries)):
         if path.is_symlink() or not path.is_file() or path.stat().st_uid!=os.getuid():
             raise SystemExit('Expected managed launchers and installation. Nothing changed.')
+    for marker in target.glob('.ion-entry-*'):
+        if marker.is_symlink() or not marker.samefile(target/'ion_native.py'):
+            raise SystemExit('A workspace update is already waiting for the next start.')
     for path,_ in entries:
         text=path.read_text()
         config=ConfigParser(interpolation=None)
         config.optionxform=str
-        config.read_string(text)
         expected=f'/usr/bin/python3 -B {target}/ion_native.py --desktop'
-        if (managed not in text.splitlines() or config.get('Desktop Entry','Type',fallback='')!='Application'
-                or config.get('Desktop Entry','Exec',fallback='')!=expected
-                or config.getboolean('Desktop Entry','Hidden',fallback=False)):
+        try:
+            config.read_string(text)
+            entry=config['Desktop Entry']
+            disabled=(entry.getboolean('Hidden',fallback=False) or
+                      (path.parent.name=='autostart' and entry.getboolean('X-systemd-skip',fallback=False)) or
+                      ('OnlyShowIn' in entry and 'KDE' not in entry['OnlyShowIn'].split(';')) or
+                      'KDE' in entry.get('NotShowIn','').split(';') or
+                      ('TryExec' in entry and not shutil.which(entry['TryExec'])))
+        except (Error,KeyError,ValueError) as exc:
+            raise SystemExit('Invalid workspace launcher. Nothing changed.') from exc
+        if (managed not in text.splitlines() or entry.get('Type')!='Application'
+                or entry.get('Exec')!=expected or disabled):
             raise SystemExit('Unexpected workspace launcher. Nothing changed.')
 
 def exchange(first,second):
@@ -178,9 +208,68 @@ def exchange(first,second):
         error=ctypes.get_errno()
         raise OSError(error,os.strerror(error))
 
+def install_when_idle(previous):
+    """Do not swap libraries or artwork under a live Python process."""
+    import fcntl
+    state=home/'.local/state/ion'
+    state.mkdir(mode=0o700,parents=True,exist_ok=True)
+    gate=os.open(state,os.O_DIRECTORY|os.O_RDONLY|os.O_NOFOLLOW)
+    try:
+        # The same order as claim_instance(). A simultaneous start must not
+        # mistake this installer's temporary lock for a running desktop.
+        fcntl.flock(gate,fcntl.LOCK_EX)
+        return _publish(previous,state/'native.lock')
+    finally:os.close(gate)
+
+def _publish(previous,lock):
+    import fcntl, hashlib, json, tempfile
+    with os.fdopen(os.open(lock,os.O_RDONLY|os.O_CREAT|os.O_NOFOLLOW,0o600),'rb') as owner:
+        try:fcntl.flock(owner,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            if b'def activate_update(' not in (previous/'ion_native.py').read_bytes():
+                raise SystemExit('The new package cannot activate a staged release.')
+            # A later sign-in rechecks this manifest before switching any
+            # application modules. Include the bundled Qt libraries and art.
+            files={str(p.relative_to(previous)):hashlib.sha256(p.read_bytes()).hexdigest()
+                   for p in previous.rglob('*') if p.is_file() and p!=previous/'.ion-managed'}
+            (previous/'.ion-managed').write_text(json.dumps(files,sort_keys=True))
+            entry=target/'ion_native.py'
+            saved=target/('.ion-entry-'+stamp)
+            # Keep the staged files independent of the active launcher. A
+            # pre-publication interruption leaves two links to the old file.
+            fd,name=tempfile.mkstemp(dir=folder)
+            try:
+                with os.fdopen(fd,'wb') as draft:
+                    draft.write((previous/'ion_native.py').read_bytes())
+                    draft.flush()
+                    os.fsync(draft.fileno())
+                os.link(entry,saved)
+                try:os.replace(name,entry)
+                except BaseException:
+                    if saved.samefile(entry):saved.unlink()
+                    raise
+            finally:Path(name).unlink(missing_ok=True)
+            return False
+        else:
+            exchange(previous,target)
+            return True
+
 def next_login(source):
     # No systemd calls here. The invoking terminal may itself be a YRN widget.
+    import fcntl
     check_installed()
+    fd=os.open(folder,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX)
+        check_installed()
+        # Only two names for the very same launcher indicate an interrupted
+        # publication, as opposed to an update waiting for its first launch.
+        for marker in target.glob('.ion-entry-*'):
+            if marker.samefile(target/'ion_native.py'):marker.unlink()
+        return publish_next(source)
+    finally:os.close(fd)
+
+def publish_next(source):
     original=target.stat()
     previous=folder/('previous-'+stamp)
     build(source,previous)
@@ -190,12 +279,14 @@ def next_login(source):
         check_installed()
         if not os.path.samestat(original,target.stat()):
             raise SystemExit('Workspace changed while staging. Try again.')
-        exchange(previous,target)
+        installed=install_when_idle(previous)
     except BaseException:
         # Even an interruption immediately after the exchange must keep the old version.
-        if os.path.samestat(staged,previous.stat()):shutil.rmtree(previous)
+        if os.path.samestat(staged,previous.stat()) and not (target/('.ion-entry-'+stamp)).exists():
+            shutil.rmtree(previous)
         raise
-    print('Installed for next sign-in. Running workspace left open. Previous version:',previous)
+    if installed:print('Installed for next sign-in. Previous version:',previous)
+    else:print('Queued for next workspace start. Running modules left intact. Staged package:',previous)
 
 def launch(path):
     ctl('daemon-reload')

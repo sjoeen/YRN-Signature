@@ -38,7 +38,11 @@ The scripts in `tools/` are maintenance tools for the original laptop. The launc
 
 A clean clone contains no prior session archive or recovery data. Restore operations need the corresponding private backups from the machine that created them. Keep those files outside version control.
 
-For an existing managed install, `/usr/bin/python3 -B tools/deploy.py --next-login` checks the launchers, builds the package, keeps local Qt bindings and creates a private archive in `tools/backups/`. It atomically exchanges the installation with the staged directory and leaves the previous package under `~/.local/share/ion-workspace/previous-*`. The running workspace stays open. The next workspace start, including the next sign-in, uses the new build. This mode is useful when the terminal running the update is itself a YRN widget.
+For an existing managed install, `/usr/bin/python3 -B tools/deploy.py --next-login` checks the launchers, builds the package, keeps local Qt bindings and creates a private archive in `tools/backups/`. With YRN stopped the installer exchanges the two package directories immediately.
+
+While YRN is active, only its entry point changes. The running process keeps its own modules and assets, including those loaded later. Leave the printed `previous-*` directory in place. At the next start, the launcher acquires the desktop lock, verifies the staged files against their hashes, exchanges the directories and restores the old launcher inside the rollback copy. A failed check relaunches the old desktop. This avoids stopping a terminal running the update.
+
+After activation the previous build is under `~/.local/share/ion-workspace/previous-*`. If interrupted just after the exchange, that folder can still contain `.ion-entry-*`. Restore that file as its `ion_native.py` before reusing the old build. The private archive also contains the original entry point, application launchers and desktop settings.
 
 The live setup also uses LayerShellQt, KDE GlobalAccel, KWin, Spectacle, the desktop portal, PipeWire and GStreamer. Dictation needs `arecord`, `whisper-cli` and a local model. Browser profiles, models, installed apps and sign-in credentials are separate from the repository.
 
