@@ -75,9 +75,11 @@ exit "$RESULT"
                 self.assertEqual(log.read_text().splitlines(), [wait] if ready else [wait, call])
 
     def test_upgrade_preserves_assignments_and_backup(self):
+        q.ENTRY.chmod(0o640)
         q.apply(self.api)
         q.apply(self.api)
         self.assertEqual(q.ENTRY.read_text(), q.BODY)
+        self.assertEqual(q.ENTRY.stat().st_mode & 0o777, 0o640)
         self.assertEqual(self.previous.read_text(), q.LEGACY_BODY)
         self.assertEqual(self.previous.stat().st_mode & 0o777, 0o600)
         self.assertEqual(q.BACKUP.read_bytes(), self.before)
@@ -86,12 +88,14 @@ exit "$RESULT"
         q.set_audio.assert_not_called()
 
     def test_rollback_on_update_failure(self):
+        q.ENTRY.chmod(0o640)
         for fail in ('refresh', 'wait_for'):
             with self.subTest(fail=fail):
                 with patch.object(q, fail, side_effect=[RuntimeError('simulated'), None]):
                     with self.assertRaisesRegex(RuntimeError, 'simulated'):
                         q.apply(self.api)
                 self.assertEqual(q.ENTRY.read_text(), q.LEGACY_BODY)
+                self.assertEqual(q.ENTRY.stat().st_mode & 0o777, 0o640)
                 self.assertEqual(q.BACKUP.read_bytes(), self.before)
         q.assign.assert_not_called()
         q.set_audio.assert_not_called()
@@ -129,6 +133,50 @@ exit "$RESULT"
         with self.assertRaisesRegex(RuntimeError, 'edited launcher'):
             q.apply(self.api)
         self.assertEqual(q.ENTRY.read_text(), '# personal\n')
+        self.assertEqual(q.BACKUP.read_bytes(), self.before)
+
+    def test_editor_save_at_upgrade_or_rollback_exchange_survives(self):
+        import managed_update
+        exchange = managed_update.exchange
+        for rollback in (False, True):
+            with self.subTest(rollback=rollback):
+                q.ENTRY.write_text(q.LEGACY_BODY)
+                editor = self.root/'editor-save'
+                edit = (q.BODY if rollback else q.LEGACY_BODY) + '# my changes\n'
+                editor.write_text(edit)
+                edited = editor.stat()
+
+                def race(draft, dest):
+                    # Save after validation, just before the first or second swap.
+                    if swap.call_count == (2 if rollback else 1):
+                        os.replace(editor, dest)
+                    exchange(draft, dest)
+
+                q.refresh.side_effect = RuntimeError('refresh failed') if rollback else None
+                with patch.object(managed_update, 'exchange', side_effect=race) as swap:
+                    with self.assertRaisesRegex(RuntimeError, 'changed during update'):
+                        q.apply(self.api)
+                self.assertTrue(os.path.samestat(edited, q.ENTRY.lstat()))
+                self.assertEqual(q.ENTRY.read_text(), edit)
+                self.assertEqual(self.previous.read_text(), q.LEGACY_BODY)
+                self.assertEqual(q.BACKUP.read_bytes(), self.before)
+        q.assign.assert_not_called()
+        q.set_audio.assert_not_called()
+
+    def test_rollback_cannot_replace_identical_editor_save(self):
+        editor = self.root/'editor-save'
+        editor.write_text(q.BODY)
+        edited = editor.stat()
+
+        def fail():
+            os.replace(editor, q.ENTRY)
+            raise RuntimeError('refresh failed')
+
+        q.refresh.side_effect = fail
+        with self.assertRaisesRegex(RuntimeError, 'changed before update'):
+            q.apply(self.api)
+        self.assertTrue(os.path.samestat(edited, q.ENTRY.lstat()))
+        self.assertEqual(q.ENTRY.read_text(), q.BODY)
         self.assertEqual(q.BACKUP.read_bytes(), self.before)
 
     def test_restore_accepts_both_managed_versions(self):
@@ -206,9 +254,45 @@ class VolumeRestore(Profile):
                 q.BACKUP.write_text(json.dumps(dict(steps=q.STEPS, volume=value)))
                 backup = q.BACKUP.read_bytes()
                 q.apply(self.api)
+                self.assertEqual(q.ENTRY.read_text(), q.BODY)
+                self.assertEqual((q.STATE/'before-wait.desktop').read_text(), q.LEGACY_BODY)
                 self.assertEqual(q.BACKUP.read_bytes(), backup)
                 q.restore(self.api)
                 self.assertEqual(q.get_audio(), value)
+
+    def test_legacy_backup_preserves_later_expanded_volume(self):
+        self.vendor.write_text('[General]\nVolumeOsd=true\n')
+        os.environ['DEVICE_VOLUME_OSD'] = 'false'
+        custom = '[General]\nVolumeOsd[$e]=$DEVICE_VOLUME_OSD\n'
+        for value in ('true', 'absent'):
+            with self.subTest(legacy=value):
+                backup = json.dumps(dict(steps=q.STEPS, volume=value)).encode()
+                q.BACKUP.write_bytes(backup)
+                q.ENTRY.write_text(q.LEGACY_BODY)
+                self.user.write_text(custom)
+                # The expanded value looks identical to a managed setting.
+                self.assertEqual(q.get_audio(), 'false')
+                for op in (q.apply, q.restore):
+                    with self.assertRaisesRegex(RuntimeError, 'VolumeOsd'):
+                        op(self.api)
+                    self.assertEqual(q.ENTRY.read_text(), q.LEGACY_BODY)
+                    self.assertEqual(q.BACKUP.read_bytes(), backup)
+                    self.assertEqual(self.user.read_text(), custom)
+                q.refresh.assert_not_called()
+                q.assign.assert_not_called()
+
+    def test_legacy_volume_edit_during_restore(self):
+        os.environ['DEVICE_VOLUME_OSD'] = 'false'
+        custom = '[General]\nVolumeOsd[$e]=$DEVICE_VOLUME_OSD\n'
+        self.user.write_text('[General]\nVolumeOsd=false\n')
+        q.ENTRY.write_text(q.BODY)
+        backup = json.dumps(dict(steps=q.STEPS, volume='true')).encode()
+        q.BACKUP.write_bytes(backup)
+        with patch.object(q, 'refresh', side_effect=lambda: self.user.write_text(custom)):
+            with self.assertRaisesRegex(RuntimeError, 'VolumeOsd'):
+                q.restore(self.api)
+        self.assertEqual(q.BACKUP.read_bytes(), backup)
+        self.assertEqual(self.user.read_text(), custom)
 
     def test_masked_preference_and_later_edits_are_preserved(self):
         self.vendor.write_text('[General]\nVolumeOsd=true\n')

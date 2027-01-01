@@ -112,8 +112,11 @@ def check_local_audio():
             raise RuntimeError('Unsupported VolumeOsd flags or translation. Leaving it alone.')
 
 
-def get_audio(*, local=False):
-    if local:
+def get_audio(*, local=False, editing=False):
+    # Legacy backups contain only the effective boolean. An expanded local
+    # override can resolve to the same value without being ours to replace.
+    # Plain status reads must still work after a legacy delete writes a mask.
+    if local or editing:
         check_local_audio()
     value = subprocess.check_output(['/usr/bin/kreadconfig6', *audio_args(local), '--default', 'absent'],
                                     text=True, timeout=5).strip()
@@ -123,7 +126,7 @@ def get_audio(*, local=False):
 
 
 def set_audio(value, *, local=False):
-    if get_audio(local=local) != value:
+    if get_audio(local=local, editing=True) != value:
         args = ['--delete', ''] if value == 'absent' else ['--type', 'bool', value]
         subprocess.run(['/usr/bin/kwriteconfig6', *audio_args(local), '--notify', *args], check=True, timeout=5)
         if get_audio(local=local) != value:
@@ -215,7 +218,7 @@ def restore(api, *, restore_audio=True):
     local = 'local_volume' in record
     audio = record.get('local_volume', record['volume'])
     installed = audio if record['volume'] == 'false' else 'false'
-    if restore_audio and get_audio(local=local) not in (audio, installed):
+    if restore_audio and get_audio(local=local, editing=True) not in (audio, installed):
         raise RuntimeError('Volume settings changed after setup. Leaving them alone.')
     for name, target, key in STEPS:
         if (owners(api, key) - {(POWER, name), (APP, target)}
@@ -235,7 +238,7 @@ def restore(api, *, restore_audio=True):
             if not keys(api, POWER, name):
                 assign(api, name, [code(key)])
         if restore_audio:
-            if get_audio(local=local) not in (audio, installed):
+            if get_audio(local=local, editing=True) not in (audio, installed):
                 raise RuntimeError('Volume settings changed during restore. Leaving them alone.')
             set_audio(audio, local=local)
     wait_for(api, False)
@@ -249,21 +252,35 @@ def validate_launcher():
         subprocess.run(['/usr/bin/desktop-file-validate', draft.name], check=True, timeout=5)
 
 
-def replace_launcher(expected, replacement):
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def replace_launcher(expected, replacement, installed):
+    from managed_update import replace_checked
     with tempfile.TemporaryDirectory(dir=ENTRY.parent) as temp:
         draft = Path(temp)/'launcher'
         with draft.open('xb') as f:
             f.write(replacement.encode())
             f.flush()
+            if os.fstat(f.fileno()).st_gid != installed.st_gid:
+                os.fchown(f.fileno(), -1, installed.st_gid)
+            os.fchmod(f.fileno(), installed.st_mode & 0o777)
             os.fsync(f.fileno())
+            prepared = os.fstat(f.fileno())
         guard()
-        if ENTRY.read_bytes() != expected.encode():
-            raise RuntimeError('Brightness launcher changed during update. Leaving it alone.')
-        draft.replace(ENTRY)
+        # Check the displaced file too. An editor may save between guard() and the swap.
+        replace_checked(draft, ENTRY, expected.encode(), replacement.encode(), installed)
+        return prepared
 
 
 def upgrade(api):
     """Change only the four managed action commands, leaving the original restore data intact."""
+    installed = ENTRY.lstat()
     if keys(api, APP, '_launch'):
         raise RuntimeError('The display launcher was customized.')
     validate_launcher()
@@ -277,12 +294,16 @@ def upgrade(api):
             draft.flush()
             os.fsync(draft.fileno())
             os.link(draft.name, previous)
-    replace_launcher(LEGACY_BODY, BODY)
+    sync_directory(STATE)
+    updated = replace_launcher(LEGACY_BODY, BODY, installed)
     try:
+        sync_directory(ENTRY.parent)
         refresh()
         wait_for(api, True)
     except BaseException:
-        replace_launcher(BODY, LEGACY_BODY)
+        # Roll back only our exact file, even if another save has identical contents.
+        replace_launcher(BODY, LEGACY_BODY, updated)
+        sync_directory(ENTRY.parent)
         refresh()
         raise
 
@@ -290,7 +311,7 @@ def upgrade(api):
 def apply(api):
     guard()
     verify_service()
-    audio = get_audio()
+    audio = get_audio(editing=True)
     if BACKUP.exists():
         read_backup()
         if ENTRY.exists() and matches(api, True) and saved(True) and audio == 'false':
