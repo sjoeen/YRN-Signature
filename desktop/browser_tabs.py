@@ -484,6 +484,8 @@ class Tabs(QWidget):
 
     def preference(self,k):
         if k=='Browser':
+            # Fullscreen leaves a placeholder in the stack while the player owns the view.
+            if self.video:self.colors(self.video.view)
             for i in range(self.stack.count()):
                 view=self.stack.widget(i)
                 if self.is_web_view(view):self.colors(view)

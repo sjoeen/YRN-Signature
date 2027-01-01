@@ -15,7 +15,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QPoint, QRect, Qt, QUrl
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QPushButton, QWidget
+from PyQt6.QtWidgets import QApplication, QComboBox, QPushButton, QWidget
 from common import Api, STYLE, backend
 from personal import ENGINES
 from preferences import Preferences, Switch
@@ -792,6 +792,36 @@ class BrowserSuggestions(TestCase):
                 self.assertIs(tabs.stack.currentWidget(), view)
                 self.assertEqual(tabs.address.text(), 'marin')
                 self.assert_hidden(suggestions)
+                tabs.hide()
+
+    def test_page_colors_update_fullscreen_and_background_tabs(self):
+        for mode in ('Fill widget', 'Fill display'):
+            with self.subTest(mode=mode):
+                tabs = self.browser(videoFullscreen=mode, scheme='Dark')
+                tabs.navigate('background.example.org')
+                background = tabs.stack.currentWidget()
+                tabs.new_tab()
+                tabs.navigate('video.example.org')
+                video = tabs.stack.currentWidget()
+                for view in (background, video):
+                    view.page = Mock()
+                    view.settings = Mock()
+                request = Mock()
+                request.toggleOn.return_value = True
+                request.origin.return_value = video.url()
+                tabs.fullscreen(video, request)
+                settings = self.show(Preferences('Browser', self.api))
+                scheme, = [box for box in settings.findChildren(QComboBox)
+                           if box.accessibleName() == 'Page colors in built-in tabs']
+                force_dark = tabs.web.QWebEngineSettings.WebAttribute.ForceDarkMode
+                for value in ('System', 'Dark'):
+                    scheme.setCurrentText(value)
+                    self.assertIs(tabs.video.view, video)
+                    for view in (background, video):
+                        view.settings().setAttribute.assert_called_with(force_dark, value == 'Dark')
+                settings.hide()
+                tabs.video.finish()
+                self.assertIs(tabs.stack.currentWidget(), video)
                 tabs.hide()
 
     def test_url_like_online_results_are_search_terms_in_both_modes(self):
