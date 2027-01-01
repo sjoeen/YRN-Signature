@@ -341,6 +341,7 @@ class Desktop(Workspace,Panels,QWidget):
         self.redraw_rail()
         api.changed.connect(self.changed)
         self.poll=QTimer(self);self.poll.timeout.connect(self.take_notifications);self.poll.start(1650)
+        self._space_chord=False
         q=QApplication.instance();q.installEventFilter(self)
         self.reconcile()
     def changed(self,key):
@@ -433,20 +434,22 @@ class Desktop(Workspace,Panels,QWidget):
                             parent.body.setFocus()
                     break
                 parent=parent.parentWidget()
+        # Qt can finish a pending mouse click on Space release. Match the
+        # initial press, since Ctrl, Alt or Meta can change while Space is held.
+        if e.type()==QEvent.Type.KeyRelease and e.key()==Key.Key_Space and isinstance(obj,QAbstractButton):
+            return self._space_chord
         if e.type()==QEvent.Type.KeyPress:
             m=e.modifiers();k=e.key()
-            # Qt treats even Ctrl+Alt+Space as a button click. Never let
-            # an unhandled chord accidentally activate the focused button.
-            button_space=(k==Key.Key_Space and isinstance(obj,QAbstractButton) and
-                          bool(m & (MOD.ControlModifier|MOD.AltModifier|MOD.MetaModifier)))
+            modified_space=k==Key.Key_Space and bool(m & (MOD.ControlModifier|MOD.AltModifier|MOD.MetaModifier))
+            if k==Key.Key_Space and not e.isAutoRepeat():self._space_chord=modified_space
+            button_space=modified_space and isinstance(obj,QAbstractButton)
             target=obj.window() if isinstance(obj,QWidget) else obj
-            # Dialogs own shortcuts and Tab traversal. Check both the native
-            # window and its controls before bypassing modal input, otherwise
-            # modified Space can click a destructive button in a modal dialog.
-            if isinstance(target,QDialog) or (isinstance(target,QWindow) and target.type()==Qt.WindowType.Dialog):
+            # Dialogs own shortcuts and Tab traversal. Still guard buttons
+            # against modified Space, including on the independent Controls
+            # layer when a window-modal editor blocks only Home.
+            if (isinstance(target,QDialog) or (isinstance(target,QWindow) and target.type()==Qt.WindowType.Dialog)
+                    or QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None):
                 return button_space
-            if QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
-                return False
             if k==Key.Key_Escape:
                 if target is self or target is self.windowHandle():
                     if self.shelf.isVisible():self.shelf.dismiss();return True

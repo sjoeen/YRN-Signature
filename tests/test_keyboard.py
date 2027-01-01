@@ -134,6 +134,49 @@ def check_shortcuts():
  click(button('Defaults'));click(button('Save'))
  assert h.shortcuts==DEFAULTS
  print('PASS separate Controls and Hide widgets keys, saved overrides and legacy defaults')
+def check_modal_controls():
+ # On Wayland the global shortcut opens a separate layer, still interactive
+ # when a window-modal Notes editor blocks the desktop underneath.
+ h.dismiss_all();h.resize(1300,820);wait()
+ c.make_layer(lambda *args,**kwargs:None)
+ h.open('Notes');wait()
+ notes=h.tiles['Notes'].body
+ click(notes.add)
+ assert app.activeModalWidget() is notes.editor
+ c.toggle();c.activateWindow();wait()
+ click(one('Power'))
+ click(next(b for b in c.findChildren(QToolButton) if b.isVisible() and b.accessibleName()=='Shut down'))
+ assert one('Cancel').hasFocus()
+ QTest.keyClick(app.focusWindow(),Qt.Key.Key_Tab)
+ submit=one('Shut down')
+ assert submit.hasFocus() and app.activeModalWidget() is notes.editor
+ def requests():
+  return [args[1] for args in calls if args[0]=='systemAction' and args[1].get('action')=='shutdown']
+ win=app.focusWindow()
+ for chord in ('Ctrl+Shift+Space','Ctrl+Alt+Space','Meta+Space'):
+  QTest.keySequence(win,QKeySequence(chord));wait()
+  assert not requests() and submit.hasFocus() and not h.clean
+ # Releasing a blocked Space must not finish an in-progress mouse click,
+ # even if the modifier is released first. Dragging off still cancels.
+ left=Qt.MouseButton.LeftButton
+ QTest.mousePress(win,left,MOD.NoModifier,submit.mapTo(c,submit.rect().center()))
+ QTest.keySequence(win,QKeySequence('Ctrl+Shift+Space'))
+ assert not requests() and submit.isDown()
+ QTest.keyPress(win,Key.Key_Space,MOD.ControlModifier)
+ QTest.keyRelease(win,Key.Key_Control)
+ QTest.keyRelease(win,Key.Key_Space)
+ assert not requests() and submit.isDown()
+ QTest.mouseRelease(win,left,MOD.NoModifier,QPoint(5,5))
+ assert not requests() and not submit.isDown()
+ # A deliberate plain Space press still completes if Ctrl is pressed later.
+ QTest.keyPress(win,Key.Key_Space)
+ assert submit.isDown()
+ QTest.keyPress(win,Key.Key_Control)
+ QTest.keyRelease(win,Key.Key_Space,MOD.ControlModifier);wait()
+ assert requests()==[dict(action='shutdown',value='confirmed')] and not c.isVisible()
+ assert app.activeModalWidget() is notes.editor
+ notes.editor.reject();wait()
+ print('PASS separate Controls layer ignores modified Space during a modal edit and accepts plain Space')
 start()
 check_shortcuts()
 h.resize(352,488);wait(250)
@@ -160,4 +203,6 @@ tabto(b)
 key(b,Qt.Key.Key_Space);wait(210)
 assert_group(h.tiles['Window'].body,[ids[2],ids[0],ids[1],ids[3]],ids[0])
 print('PASS keyboard-only restore of four tabs with three same-app clients, wrong initial order and unique active ID on small screen')
+check_modal_controls()
 stop()
+c.deleteLater();wait()
