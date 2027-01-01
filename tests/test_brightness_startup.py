@@ -1,6 +1,7 @@
 """Exercise brightness hotkeys and upgrades in a disposable profile, with no live D-Bus calls."""
 import configparser
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -13,7 +14,7 @@ sys.path.insert(0, str(Path('tools').resolve()))
 import quiet_levels as q
 
 
-class BrightnessStartup(unittest.TestCase):
+class Profile(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = root
@@ -23,15 +24,24 @@ class BrightnessStartup(unittest.TestCase):
         entry.parent.mkdir()
         self.enterContext(patch.multiple(q, STATE=state, ENTRY=entry, BACKUP=state/'before.json',
                                          CONFIG=root/'config'))
+        self.api = Mock()
+        self.api.shortcutKeys.return_value = []
+        self.api.allActionsForComponent.return_value = []
+        self.api.getGlobalShortcutsByKey.return_value = []
+        for name, value in (('verify_service', None), ('matches', True), ('saved', True),
+                            ('refresh', None), ('assign', None)):
+            self.enterContext(patch.object(q, name, return_value=value))
+
+
+class BrightnessStartup(Profile):
+    def setUp(self):
+        super().setUp()
         self.before = json.dumps(dict(steps=q.STEPS, volume='true')).encode()
         q.BACKUP.write_bytes(self.before)
         q.ENTRY.write_text(q.LEGACY_BODY)
-        self.previous = state/'before-wait.desktop'
-        self.api = Mock()
-        self.api.shortcutKeys.return_value = []
-        for name, value in (('verify_service', None), ('get_audio', 'false'), ('set_audio', None),
-                            ('matches', True), ('saved', True), ('refresh', None), ('assign', None)):
-            self.enterContext(patch.object(q, name, return_value=value))
+        self.previous = q.STATE/'before-wait.desktop'
+        self.enterContext(patch.object(q, 'get_audio', return_value='false'))
+        self.enterContext(patch.object(q, 'set_audio'))
 
     def test_actions(self):
         # Replace only the executable paths. The shell receives each generated
@@ -122,26 +132,129 @@ exit "$RESULT"
         self.assertEqual(q.BACKUP.read_bytes(), self.before)
 
     def test_restore_accepts_both_managed_versions(self):
-        self.api.getGlobalShortcutsByKey.return_value = []
         for body in (q.LEGACY_BODY, q.BODY):
             q.ENTRY.write_text(body)
             q.BACKUP.write_bytes(self.before)
             q.restore(self.api)
             self.assertFalse(q.ENTRY.exists())
             self.assertFalse(q.BACKUP.exists())
-            q.set_audio.assert_called_with('true')
+            q.set_audio.assert_called_with('true', local=False)
 
     def test_fresh_apply_keeps_shortcuts_and_original_backup(self):
         q.ENTRY.unlink()
         q.BACKUP.unlink()
-        self.api.allActionsForComponent.return_value = []
         q.get_audio.return_value = 'true'
         q.apply(self.api)
         self.assertEqual(q.ENTRY.read_text(), q.BODY)
-        self.assertEqual(q.read_backup(), 'true')
+        self.assertEqual(q.read_backup()['volume'], 'true')
         self.assertFalse(self.previous.exists())
         self.assertEqual(q.assign.call_count, len(q.STEPS))
         q.set_audio.assert_called_once_with('false')
+
+
+class VolumeRestore(Profile):
+    """Use KDE's configuration tools in a disposable home with no session bus."""
+    def setUp(self):
+        super().setUp()
+        self.user = q.CONFIG/'plasmaparc'
+        self.vendor = self.root/'vendor'/'plasmaparc'
+        self.user.parent.mkdir()
+        self.vendor.parent.mkdir()
+        self.enterContext(patch.dict(os.environ, clear=True, HOME=str(self.root), LANG='C.UTF-8',
+                                     PATH='/usr/bin:/bin', XDG_CONFIG_HOME=str(q.CONFIG),
+                                     XDG_CONFIG_DIRS=str(self.vendor.parent), XDG_RUNTIME_DIR=str(self.root),
+                                     DBUS_SESSION_BUS_ADDRESS='unix:path=/nonexistent',
+                                     DBUS_SYSTEM_BUS_ADDRESS='unix:path=/nonexistent'))
+
+    def test_inherited_preference_follows_vendor_after_restore(self):
+        for default in ('true', 'false', 'absent'):
+            with self.subTest(default=default):
+                self.user.write_text('[General]\nMuteOsd=true\n')
+                if default == 'absent':
+                    self.vendor.unlink(missing_ok=True)
+                else:
+                    self.vendor.write_text('[General]\nVolumeOsd='+default+'\n')
+                q.apply(self.api)
+                backup = q.BACKUP.read_bytes()
+                self.assertEqual(q.read_backup()['local_volume'], 'absent')
+                self.assertEqual(q.get_audio(), 'false')
+                self.assertEqual(q.get_audio(local=True), 'absent' if default == 'false' else 'false')
+                q.apply(self.api)
+                self.assertEqual(backup, q.BACKUP.read_bytes())
+                q.restore(self.api)
+                self.assertEqual(self.user.read_text(), '[General]\nMuteOsd=true\n')
+                self.assertEqual(q.get_audio(), default)
+                self.vendor.write_text('[General]\nVolumeOsd=false\n')
+                self.assertEqual(q.get_audio(), 'false')
+                self.vendor.write_text('[General]\nVolumeOsd=true\n')
+                self.assertEqual(q.get_audio(), 'true')
+
+    def test_explicit_preference_and_old_backup(self):
+        self.vendor.write_text('[General]\nVolumeOsd=true\n')
+        self.user.write_text('[General]\nVolumeOsd=true\n')
+        q.apply(self.api)
+        self.assertEqual(q.read_backup()['local_volume'], 'true')
+        q.restore(self.api)
+        self.assertEqual(q.get_audio(local=True), 'true')
+        self.vendor.write_text('[General]\nVolumeOsd=false\n')
+        self.assertEqual(q.get_audio(), 'true')
+        for value in ('true', 'false', 'absent'):
+            with self.subTest(legacy=value):
+                self.vendor.unlink(missing_ok=True)
+                self.user.write_text('[General]\nVolumeOsd=false\n')
+                q.ENTRY.write_text(q.LEGACY_BODY)
+                q.BACKUP.write_text(json.dumps(dict(steps=q.STEPS, volume=value)))
+                backup = q.BACKUP.read_bytes()
+                q.apply(self.api)
+                self.assertEqual(q.BACKUP.read_bytes(), backup)
+                q.restore(self.api)
+                self.assertEqual(q.get_audio(), value)
+
+    def test_masked_preference_and_later_edits_are_preserved(self):
+        self.vendor.write_text('[General]\nVolumeOsd=true\n')
+        for key in ('VolumeOsd[$d]', 'VolumeOsd[$e]=true', 'VolumeOsd[nb]=true'):
+            before = '[General]\n'+key+'\n'
+            self.user.write_text(before)
+            with self.assertRaisesRegex(RuntimeError, 'VolumeOsd'):
+                q.apply(self.api)
+            self.assertFalse(q.BACKUP.exists() or q.ENTRY.exists())
+            self.assertEqual(self.user.read_text(), before)
+        self.user.unlink()
+        q.apply(self.api)
+        managed = self.user.read_bytes()
+        with patch.object(q, 'CONFIG', self.root/'other'):
+            for action in (q.apply, q.restore):
+                with self.assertRaisesRegex(RuntimeError, 'configuration path'):
+                    action(self.api)
+        self.assertTrue(q.BACKUP.exists() and q.ENTRY.exists())
+        self.user.write_text('[General]\nVolumeOsd=true\n')
+        with self.assertRaisesRegex(RuntimeError, 'Volume settings changed'):
+            q.restore(self.api)
+        self.assertTrue(q.BACKUP.exists() and q.ENTRY.exists())
+        self.assertEqual(q.get_audio(local=True), 'true')
+        self.user.write_bytes(managed)
+        self.vendor.write_text('[General]\nVolumeOsd=false\n')
+        q.restore(self.api)
+        self.assertEqual(q.get_audio(local=True), 'absent')
+        self.assertEqual(q.get_audio(), 'false')
+
+    def test_edits_during_setup_and_restore(self):
+        self.vendor.write_text('[General]\nVolumeOsd=true\n')
+        def edit():
+            self.user.write_text('[General]\nVolumeOsd=false\n')
+            q.refresh.side_effect = None
+        with patch.object(q, 'refresh', side_effect=edit):
+            with self.assertRaisesRegex(RuntimeError, 'during setup'):
+                q.apply(self.api)
+        self.assertEqual(q.get_audio(local=True), 'false')
+        self.assertFalse(q.BACKUP.exists() or q.ENTRY.exists())
+        self.user.unlink()
+        q.apply(self.api)
+        with patch.object(q, 'refresh', side_effect=lambda: self.user.write_text('[General]\nVolumeOsd=true\n')):
+            with self.assertRaisesRegex(RuntimeError, 'during restore'):
+                q.restore(self.api)
+        self.assertEqual(q.get_audio(local=True), 'true')
+        self.assertTrue(q.BACKUP.exists())
 
 
 if __name__ == '__main__':

@@ -46,6 +46,15 @@ with tempfile.TemporaryDirectory() as tmp:
     run('apply')
     run('verify')
     assert before == (lock.BACKUP.read_bytes(), lock.BACKUP.stat().st_ino)
+    # A lost backup is not a successful rollback, even if the installed image
+    # has also disappeared while the local setting still points at it.
+    saved = lock.BACKUP.rename(home/'saved')
+    refused(lambda: run('restore'))
+    image = lock.IMAGE.rename(home/'image')
+    refused(lambda: run('restore'))
+    assert lock.read('Image') == lock.TARGET['Image']
+    image.rename(lock.IMAGE)
+    saved.rename(lock.BACKUP)
     # Another configuration profile can share the data and state directories.
     # Its missing overrides must not count as an already completed restoration.
     alternate = home/'other-config'
@@ -60,9 +69,44 @@ with tempfile.TemporaryDirectory() as tmp:
     assert all(lock.read(k) is None for k in lock.TARGET)
     assert not lock.BACKUP.exists() and not lock.IMAGE.exists()
 
+    # Publishing a file is not complete until its parent directory is synced.
+    # Interrupt both publications before the first settings write, then retry.
+    sync = lock.sync_directory
+    for directory in (lock.STATE, lock.IMAGE.parent):
+        def interrupt(path):
+            if path == directory:
+                raise RuntimeError('Interrupted directory sync')
+            sync(path)
+        with (patch.object(lock, 'sync_directory', interrupt),
+              patch.object(lock, 'write', side_effect=AssertionError('Wrote settings before sync'))):
+            refused(lambda: run('apply'))
+        assert lock.BACKUP.exists() and lock.IMAGE.exists() == (directory == lock.IMAGE.parent)
+        run('restore')
+        assert not lock.BACKUP.exists() and not lock.IMAGE.exists()
+
+    run('apply')
+    write = lock.write
+    def edit_during_restore(key, value):
+        write(key, value)
+        if key == 'Image':
+            lock.IMAGE.unlink()
+            lock.IMAGE.write_bytes(b'new wallpaper')
+    with patch.object(lock, 'write', edit_during_restore):
+        refused(lambda: run('restore'))
+    assert lock.IMAGE.read_bytes() == b'new wallpaper' and lock.BACKUP.exists()
+    lock.IMAGE.write_bytes(lock.SOURCE.read_bytes())
+    run('restore')
+
     image_group = '[Greeter][Wallpaper][org.kde.image][General]'
     vendor = home/'vendor'/'kscreenlockerrc'
     vendor.parent.mkdir(exist_ok=True)
+    run('apply')
+    vendor.write_text(image_group+'\nImage='+lock.TARGET['Image']+'\n')
+    refused(lambda: run('restore'))
+    assert lock.read('Image') is None and lock.read('Image', effective=True) == lock.TARGET['Image']
+    assert lock.BACKUP.exists() and lock.IMAGE.exists()
+    vendor.unlink()
+    run('restore')
     for path in (lock.CONFIG, vendor):
         for text in ('[$i]\n[Daemon]\nAutolock=false\n',
                      '[Greeter][$i]\nWallpaperPlugin=org.kde.color\n',
@@ -143,7 +187,7 @@ FillMode=6
     tools = home/'tools'
     steps = ['Levels/packages/packages.py', 'Levels/gtk/install.py', 'Levels/manage.py',
              'Levels/alerts.py', 'quiet_levels.py', 'swipe.py', 'appearance.py',
-             'screenshots.py', 'restore-panel.sh', 'deploy.py', 'scroll.py', 'prism.py']
+             'screenshots.py', 'restore-panel.sh', 'deploy.py', 'scroll.py', 'prism.py', 'login.py']
     for name in steps:
         stub = tools/name
         stub.parent.mkdir(parents=True, exist_ok=True)
@@ -167,7 +211,6 @@ FillMode=6
     assert old == {k: lock.read(k) for k in lock.TARGET}
     assert 'Timeout=9' in lock.CONFIG.read_text()
 
-    write = lock.write
     def fail(key, value):
         if key == 'FillMode' and value == '2':
             raise RuntimeError('Forced failure')

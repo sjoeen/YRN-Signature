@@ -13,5 +13,6 @@ cd "$(dirname "$0")"
 ./deploy.py --restore
 ./scroll.py restore
 ./prism.py restore
+/usr/bin/python3 -I -B ./login.py restore-splash
 # Report wallpaper conflicts only after the unrelated restores have completed.
 /usr/bin/python3 -B ./lockscreen.py restore

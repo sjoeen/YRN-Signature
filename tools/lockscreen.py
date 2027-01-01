@@ -76,22 +76,67 @@ def write(key, value):
         raise RuntimeError('Plasma did not save ' + key)
 
 
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def ensure_directory(path):
+    if not path.exists():
+        ensure_directory(path.parent)
+        path.mkdir(mode=0o700, exist_ok=True)
+        sync_directory(path.parent)
+
+
 def create(path, data):
     """Publish a complete file only if nothing already owns the destination."""
     with tempfile.NamedTemporaryFile(dir=path.parent) as draft:
         draft.write(data)
         draft.flush()
-        os.fsync(draft.fileno())
         os.fchmod(draft.fileno(), 0o400)
+        os.fsync(draft.fileno())
         os.link(draft.name, path)
+    sync_directory(path.parent)
 
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def original():
-    record = json.loads(BACKUP.read_bytes())
+def remove_managed(path, signature, expected):
+    """Check the displaced file itself, so a last-minute replacement survives."""
+    folder = Path(tempfile.mkdtemp(dir=path.parent))
+    staged = folder/path.name
+    try:
+        path.rename(staged)
+        try:
+            if (not os.path.samestat(staged.lstat(), expected) or staged.is_symlink()
+                    or not staged.is_file() or digest(staged.read_bytes()) != signature):
+                raise RuntimeError(f'Changed during restoration. Keeping {path} and the backup.')
+        except BaseException:
+            # Never overwrite a second edit made while checking the first one.
+            try:
+                os.link(staged, path, follow_symlinks=False)
+            except OSError as exc:
+                raise RuntimeError(f'Could not put {path} back. Kept it at {staged}.') from exc
+            staged.unlink()
+            raise
+        staged.unlink()
+    finally:
+        if not staged.exists() and not staged.is_symlink():
+            folder.rmdir()
+        sync_directory(path.parent)
+
+
+def referenced():
+    return read('Image') == TARGET['Image'] or read('Image', effective=True) == TARGET['Image']
+
+
+def original(data):
+    record = json.loads(data)
     if record.get('config') != str(CONFIG):
         raise RuntimeError('Lock screen backup does not match this configuration path.')
     old = record['values']
@@ -102,7 +147,7 @@ def original():
 
 
 def verify():
-    _, signature = original()
+    _, signature = original(BACKUP.read_bytes())
     if not IMAGE.is_file() or digest(IMAGE.read_bytes()) != signature:
         raise RuntimeError('Missing or edited lock screen image.')
     for key, value in TARGET.items():
@@ -113,9 +158,14 @@ def verify():
 
 def restore():
     if not BACKUP.exists():
+        if IMAGE.exists() or referenced():
+            raise RuntimeError('Missing lock screen backup. Nothing restored.')
         return
-    old, signature = original()
-    if IMAGE.exists() and digest(IMAGE.read_bytes()) != signature:
+    backup_stat = BACKUP.lstat()
+    backup = BACKUP.read_bytes()
+    old, signature = original(backup)
+    image_stat = IMAGE.lstat() if IMAGE.exists() else None
+    if image_stat and digest(IMAGE.read_bytes()) != signature:
         raise RuntimeError('The installed image was edited. Keeping your changes and backup.')
     if any(read(k) not in (old[k], v) for k, v in TARGET.items()):
         raise RuntimeError('Lock screen settings changed. Keeping your changes and backup.')
@@ -124,8 +174,19 @@ def restore():
             write(key, old[key])
     if any(read(k) != v for k, v in old.items()):
         raise RuntimeError('Incomplete restoration. Backup kept.')
-    IMAGE.unlink(missing_ok=True)
-    BACKUP.unlink()
+    if referenced():
+        raise RuntimeError('The wallpaper is still selected. Keeping the image and backup.')
+    if BACKUP.read_bytes() != backup or (not image_stat and IMAGE.exists()):
+        raise RuntimeError('Lock screen files changed during restoration. Keeping the backup.')
+    # Persist the restored settings before removing the image, then the backup.
+    if CONFIG.exists():
+        with CONFIG.open('rb') as f:
+            os.fsync(f.fileno())
+    if CONFIG.parent.exists():
+        sync_directory(CONFIG.parent)
+    if image_stat:
+        remove_managed(IMAGE, signature, image_stat)
+    remove_managed(BACKUP, digest(backup), backup_stat)
 
 
 def apply():
@@ -139,17 +200,21 @@ def apply():
         return
     if IMAGE.exists():
         raise RuntimeError('An unmanaged image already exists.')
-    IMAGE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    CONFIG.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    ensure_directory(IMAGE.parent)
+    ensure_directory(CONFIG.parent)
     old = {k: read(k) for k in TARGET}
     if old['Image'] == TARGET['Image'] or read('Image', effective=True) == TARGET['Image']:
         raise RuntimeError('This image is already referenced without a backup.')
     record = {'values': old, 'digest': digest(data), 'image': TARGET['Image'], 'config': str(CONFIG)}
-    create(BACKUP, json.dumps(record).encode())
+    backup = json.dumps(record).encode()
+    create(BACKUP, backup)
+    backup_stat = BACKUP.lstat()
     try:
         create(IMAGE, data)
-    except BaseException:
-        BACKUP.unlink()
+    except BaseException as exc:
+        # If publication succeeded but the sync failed, restore still needs the record.
+        if isinstance(exc, FileExistsError) or not IMAGE.exists():
+            remove_managed(BACKUP, digest(backup), backup_stat)
         raise
     try:
         for key, value in TARGET.items():
@@ -173,7 +238,7 @@ def main():
     for path in (CONFIG, BACKUP, IMAGE):
         if not path.is_absolute() or any(p.is_symlink() for p in (path, *path.parents)):
             parser.error('Use regular files in local configuration and data directories.')
-    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    ensure_directory(STATE)
     lock = os.open(STATE, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

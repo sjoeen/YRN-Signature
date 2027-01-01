@@ -7,6 +7,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -26,7 +27,7 @@ DATA = Path(os.getenv('XDG_DATA_HOME') or Path.home()/'.local/share')
 STATE = Path(os.getenv('XDG_STATE_HOME') or Path.home()/'.local/state')/'yrn-display-steps'
 ENTRY = DATA/'applications'/APP
 BACKUP = STATE/'before.json'
-AUDIO = ['--file', 'plasmaparc', '--group', 'General', '--key', 'VolumeOsd']
+AUDIO_VALUES = ('absent', 'true', 'false')
 STEPS = (
     ('Increase Screen Brightness', 'Up', 'Monitor Brightness Up'),
     ('Decrease Screen Brightness', 'Down', 'Monitor Brightness Down'),
@@ -87,19 +88,45 @@ def verify_service():
         raise RuntimeError('Install gdbus first.')
 
 
-def get_audio():
-    value = subprocess.check_output(['/usr/bin/kreadconfig6', *AUDIO, '--default', 'absent'],
+def audio_args(local):
+    # A basename includes vendor defaults. Deleting through it can write a
+    # VolumeOsd[$d] mask instead of removing just the local override.
+    name = str(CONFIG/'plasmaparc') if local else 'plasmaparc'
+    return ['--file', name, '--group', 'General', '--key', 'VolumeOsd']
+
+
+def check_local_audio():
+    """A boolean backup cannot represent masked, translated or expanded keys."""
+    path = CONFIG/'plasmaparc'
+    if not path.exists():
+        return
+    general = False
+    for line in path.read_text().splitlines():
+        name = re.sub(r'\\x([0-9a-fA-F]{2})', lambda m: chr(int(m[1], 16)),
+                      line.strip().partition('=')[0])
+        if name.startswith('['):
+            if name.startswith(('[$', '[General][$')):
+                raise RuntimeError('Unsupported VolumeOsd group flags. Leaving them alone.')
+            general = name.startswith('[General]') and not name.startswith('[General][')
+        elif general and '[' in name and name.partition('[')[0].strip() == 'VolumeOsd':
+            raise RuntimeError('Unsupported VolumeOsd flags or translation. Leaving it alone.')
+
+
+def get_audio(*, local=False):
+    if local:
+        check_local_audio()
+    value = subprocess.check_output(['/usr/bin/kreadconfig6', *audio_args(local), '--default', 'absent'],
                                     text=True, timeout=5).strip()
-    if value not in ('absent', 'true', 'false'):
+    if value not in AUDIO_VALUES:
         raise RuntimeError('Unrecognized output-volume setting.')
     return value
 
 
-def set_audio(value):
-    if get_audio() != value:
+def set_audio(value, *, local=False):
+    if get_audio(local=local) != value:
         args = ['--delete', ''] if value == 'absent' else ['--type', 'bool', value]
-        subprocess.run(['/usr/bin/kwriteconfig6', *AUDIO, '--notify', *args], check=True, timeout=5)
-        if get_audio() != value:
+        subprocess.run(['/usr/bin/kwriteconfig6', *audio_args(local), '--notify', *args], check=True, timeout=5)
+        if get_audio(local=local) != value:
             raise RuntimeError('Plasma refused the output-volume change.')
 
 
@@ -168,19 +195,27 @@ def guard():
 def read_backup():
     data = json.loads(BACKUP.read_text())
     if (not isinstance(data, dict) or data.get('steps') != [list(row) for row in STEPS]
-            or data.get('volume') not in ('absent', 'true', 'false')):
+            or data.get('volume') not in AUDIO_VALUES):
         raise RuntimeError('Invalid shortcut backup.')
-    return data['volume']
+    if 'local_volume' in data or 'config' in data:
+        if data.get('local_volume') not in AUDIO_VALUES or data.get('config') != str(CONFIG/'plasmaparc'):
+            raise RuntimeError('Invalid volume backup or different configuration path.')
+    return data
 
 
-def restore(api):
+def restore(api, *, restore_audio=True):
     guard()
     if not BACKUP.exists():
         if not ENTRY.exists() and matches(api, False):
             return
         raise RuntimeError('Missing shortcut backup.')
-    audio = read_backup()
-    if get_audio() not in (audio, 'false'):
+    record = read_backup()
+    # Older installations recorded only the effective value. Never guess
+    # whether that was inherited or explicitly selected by the user.
+    local = 'local_volume' in record
+    audio = record.get('local_volume', record['volume'])
+    installed = audio if record['volume'] == 'false' else 'false'
+    if restore_audio and get_audio(local=local) not in (audio, installed):
         raise RuntimeError('Volume settings changed after setup. Leaving them alone.')
     for name, target, key in STEPS:
         if (owners(api, key) - {(POWER, name), (APP, target)}
@@ -199,7 +234,10 @@ def restore(api):
                 api.unregister(APP, target)
             if not keys(api, POWER, name):
                 assign(api, name, [code(key)])
-        set_audio(audio)
+        if restore_audio:
+            if get_audio(local=local) not in (audio, installed):
+                raise RuntimeError('Volume settings changed during restore. Leaving them alone.')
+            set_audio(audio, local=local)
     wait_for(api, False)
     BACKUP.unlink()
 
@@ -262,12 +300,15 @@ def apply(api):
         raise RuntimeError('Existing backup detected. Run restore first.')
     if ENTRY.exists() or api.allActionsForComponent([APP,'','','']) or not matches(api, False):
         raise RuntimeError('Only standard brightness shortcuts are supported. No changes made.')
+    local_audio = get_audio(local=True)
     validate_launcher()
     with tempfile.NamedTemporaryFile(mode='w', dir=STATE) as draft:
-        json.dump({'steps': STEPS, 'volume': audio}, draft)
+        json.dump({'steps': STEPS, 'volume': audio, 'local_volume': local_audio,
+                   'config': str(CONFIG/'plasmaparc')}, draft)
         draft.flush()
         os.fsync(draft.fileno())
         os.link(draft.name, BACKUP)
+    audio_started = False
     try:
         with tempfile.NamedTemporaryFile(mode='w', dir=ENTRY.parent) as draft:
             draft.write(BODY)
@@ -278,9 +319,12 @@ def apply(api):
             os.link(draft.name, ENTRY)
         refresh()
         wait_for(api, True)
+        if get_audio(local=True) != local_audio or get_audio() != audio:
+            raise RuntimeError('Volume settings changed during setup. Leaving them alone.')
+        audio_started = True
         set_audio('false')
     except BaseException:
-        restore(api)
+        restore(api, restore_audio=audio_started)
         raise
 
 
