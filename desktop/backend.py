@@ -16,12 +16,45 @@ def launch(*args):
 def binary(*candidates):
     return next((shutil.which(n) for n in candidates if shutil.which(n)),None)
 BROWSERS={'Firefox':'firefox','Brave':'brave-browser','Chrome':'google-chrome','Chromium':'chromium','Vivaldi':'vivaldi','Zen':'zen','Edge':'microsoft-edge','Opera':'opera','LibreWolf':'librewolf'}
-def website(url,app='System default'):
-    if urlsplit(url).scheme not in ('http','https'): raise ValueError('Invalid link')
+_BRAVE_NAMES=(BROWSERS['Brave'],'brave','brave-browser-stable','com.brave.Browser')
+_BROWSER_FALLBACKS=('firefox','google-chrome','chromium')
+
+def _browser_binary(app):
+    if app not in BROWSERS:return
+    if app!='Brave':return binary(BROWSERS[app],app.lower())
+    if WIN:return binary(BROWSERS[app],'brave')
+    # Check executable Flatpak exports without running a subprocess in the UI.
+    data=Path(os.getenv('XDG_DATA_HOME') or HOME/'.local/share')
+    if not data.is_absolute():data=HOME/'.local/share'
+    return binary(*_BRAVE_NAMES,str(data/'flatpak/exports/bin/com.brave.Browser'),
+                  '/var/lib/flatpak/exports/bin/com.brave.Browser')
+
+def browser_available(app):
+    return bool(_browser_binary(app))
+
+def default_browser():
+    if DEV:return 'System default'
+    return 'Brave' if browser_available('Brave') else 'Built-in tabs'
+
+def website(url,app='System default',new_window=False):
+    if not isinstance(url,str):raise ValueError('Invalid link')
+    parts=urlsplit(url)
+    if parts.scheme not in ('http','https'):raise ValueError('Invalid link')
+    if app=='Brave':
+        if (not parts.hostname or parts.username is not None or not url.isprintable() or
+                url!=url.strip() or '\\' in parts.netloc or any(c.isspace() for c in parts.netloc)):
+            raise ValueError('Invalid link')
+        _=parts.port  # Reject malformed ports before handing the URL to Brave.
     if app in BROWSERS:
-        target=binary(BROWSERS[app],app.lower())
-        if not target:raise ValueError(app+' is not on PATH. Choose System default in Settings.')
-        launch(target,url)
+        target=_browser_binary(app)
+        if not target:
+            if app=='Brave':raise ValueError('Brave is not installed or could not be found.')
+            raise ValueError(app+' is not on PATH. Choose System default in Settings.')
+        flags=[]
+        if app=='Brave' and new_window is True:
+            flags.append('--new-window')
+            if os.getenv('XDG_SESSION_TYPE')=='wayland':flags.append('--ozone-platform=wayland')
+        launch(target,*flags,url)
     elif WIN: os.startfile(url)
     else: launch('xdg-open',url)
     return True
@@ -100,6 +133,8 @@ def desktop_music(action='status',seconds=0):
         except (TypeError,ValueError):bpm=0
         return dict(available=True,spotify=source==prefix+'spotify',track_id=str(meta.get('mpris:trackid','')),
                     title=str(meta.get('xesam:title','')),artist=artist,
+                    artist_names=list(map(str,artists)) if isinstance(artists,(list,tuple)) else [artist],
+                    url=str(meta.get('xesam:url','')) if source==prefix+'spotify' else '',
                     album=str(meta.get('xesam:album','')),playing=state.get('PlaybackStatus')=='Playing',
                     position=max(0,int(state.get('Position',0)))/1e6,
                     length=max(0,int(meta.get('mpris:length',0)))/1e6,
@@ -115,9 +150,15 @@ def music(action='status',seconds=0):
     def player(*args):return run('playerctl','--player=spotify,spotifyd,chromium,firefox,%any',*args)
     if action in ('play','pause','play-pause','next','previous'):player(action)
     if action=='seek':player('position',str(max(0,float(seconds))))
+    if not WIN:
+        # MPRIS retains individual artist credits and the canonical Spotify URL.
+        # Do not split playerctl's display string on commas inside an artist name.
+        native=desktop_music()
+        if native.get('spotify'):return native
     try:
-        fields=player('metadata','--format','{{title}}|||{{artist}}|||{{album}}|||{{mpris:length}}|||{{mpris:artUrl}}|||{{playerName}}|||{{mpris:trackid}}').split('|||')
-        title,artist,album,length,art,source,track_id=fields
+        fields=player('metadata','--format','{{title}}|||{{artist}}|||{{album}}|||{{mpris:length}}|||{{mpris:artUrl}}|||{{playerName}}|||{{mpris:trackid}}|||{{xesam:url}}').split('|||')
+        if len(fields)==7:fields.append('')
+        title,artist,album,length,art,source,track_id,url=fields
         status=player('status')
         try:
             bpm=float(player('metadata','xesam:audioBPM'))
@@ -125,10 +166,15 @@ def music(action='status',seconds=0):
         except (ValueError,sp.TimeoutExpired):bpm=None
         try:pos=float(player('position'))
         except ValueError:pos=0
-        return dict(available=True,spotify=source=='spotify',track_id=track_id,bpm=bpm,title=title,artist=artist,album=album,playing=status=='Playing',position=pos,length=float(length or 0)/1e6,art=art if art.startswith('https://') else '')
+        return dict(available=True,spotify=source=='spotify',track_id=track_id,bpm=bpm,
+                    url=url if source=='spotify' else '',title=title,artist=artist,artist_names=[artist] if artist else [],
+                    album=album,playing=status=='Playing',position=pos,length=float(length or 0)/1e6,
+                    art=art if art.startswith('https://') else '')
     except ValueError:return {'available':False}
-TOOLS={'Spotify':['spotify'],'Discord':['discord'],'Steam':['steam'],'Teams':['teams-for-linux','teams'],'Browser':['firefox','brave-browser','google-chrome','chromium'],'VS Code':['code','codium'],'Terminal':['konsole','gnome-terminal','x-terminal-emulator','xterm'],'Obsidian':['obsidian']}
-def tool(name):return binary(*TOOLS[name])
+TOOLS={'Spotify':['spotify'],'Discord':['discord'],'Steam':['steam'],'Teams':['teams-for-linux','teams'],'Browser':[*_BRAVE_NAMES,*_BROWSER_FALLBACKS],'VS Code':['code','codium'],'Terminal':['konsole','gnome-terminal','x-terminal-emulator','xterm'],'Obsidian':['obsidian']}
+def tool(name):
+    if name=='Browser':return _browser_binary('Brave') or binary(*_BROWSER_FALLBACKS)
+    return binary(*TOOLS[name])
 FLATPAKS={'Teams':'com.github.IsmaelMartinez.teams_for_linux','Discord':'com.discordapp.Discord',
           'VS Code':'com.visualstudio.code','Steam':'com.valvesoftware.Steam',
           'Obsidian':'md.obsidian.Obsidian','Spotify':'com.spotify.Client'}
@@ -514,7 +560,7 @@ def rpc(method,data):
         if method=='systemStatus':return system_native.snapshot(**data)
         if DEV:raise ValueError('System changes are disabled in test mode.')
         return system_native.act(**data)
-    if DEV and method in ('app','web','openFile','showFolder','assistant','chat','power'):
+    if DEV and method in ('app','web','openFile','showFolder','assistant','chat','power','openSpotify'):
         raise ValueError('External actions are disabled in test mode.')
     if DEV and method=='music' and data.get('action','status')!='status':
         raise ValueError('Player controls are disabled in test mode.')
@@ -540,6 +586,9 @@ def rpc(method,data):
         else:launch('xdg-open',str(p))
         return True
     if method=='web':return website(**data)
+    if method=='openSpotify':
+        from spotify_links import open_link
+        return open_link(**data)
     if method=='music':return music(**data)
     if method=='appStatus':return app_status()
     if method=='app':return app(**data)

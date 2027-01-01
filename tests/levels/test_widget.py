@@ -1,4 +1,5 @@
 """Run with /usr/bin/python3 test_widget.py [path/to/ion-dev] for offline Qt checks."""
+from copy import deepcopy
 import math
 import os
 from pathlib import Path
@@ -8,8 +9,9 @@ import time
 import unittest
 from unittest.mock import patch
 
-from PyQt6.QtCore import QObject, QEvent, pyqtSignal
-from PyQt6.QtWidgets import QApplication, QAbstractButton, QDialog, QSpinBox
+from PyQt6.QtCore import QObject, QEvent, QPoint, Qt, pyqtSignal
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QAbstractButton, QDialog, QMenu, QSpinBox
 
 
 SOURCE = Path("outputs/ion-dev").resolve()
@@ -21,6 +23,13 @@ def track(**changes):
                 bpm=90) | changes | {"spotify": False}
 
 
+def spotify_item(**changes):
+    return dict(spotify=True, title="Tåke & lys", artist="A&B", album="Vintersol",
+                track_id="/com/spotify/track/" + "T" * 22, url="spotify:track:" + "T" * 22,
+                album_uri="spotify:album:" + "L" * 22, artist_names=["A&B"],
+                artist_uris=["spotify:artist:" + "A" * 22]) | changes
+
+
 class FakeApi(QObject):
     changed = pyqtSignal(str)
 
@@ -28,6 +37,8 @@ class FakeApi(QObject):
         super().__init__()
         self.settings = {}
         self.calls = []
+        self.pending_links = []
+        self.toasts = []
 
     def asset(self, name):
         return str(SOURCE / "assets" / name)
@@ -39,7 +50,13 @@ class FakeApi(QObject):
         self.settings[key] = value
         self.changed.emit(key)
 
+    def toast(self, message):
+        self.toasts.append(message)
+
     def rpc(self, method, data, callback=None):
+        if method == "openSpotify":
+            self.pending_links.append((data, callback))
+            return
         self.calls.append((method, data.get("action")))
         if callback:
             callback({"available": False, "spotify": False}, "")
@@ -85,6 +102,7 @@ class SpotifyTests(unittest.TestCase):
     def tearDown(self):
         self.assertTrue(self.api.calls)
         self.assertEqual(set(self.api.calls), {("music", "status")})
+        self.assertFalse(self.api.pending_links, "Unexpected Spotify navigation")
 
     def advance_second(self):
         before = self.widget.phase
@@ -107,6 +125,124 @@ class SpotifyTests(unittest.TestCase):
                    if b.text().startswith(label) and b.isVisible() and b.isEnabled()]
         self.assertEqual(len(buttons), 1, label)
         return buttons[0]
+
+    def finish_open(self, kind, item, *, search=False, error="", **extra):
+        self.assertEqual(len(self.api.pending_links), 1)
+        data, callback = self.api.pending_links.pop()
+        self.assertEqual(data, dict(kind=kind, item=item, **extra))
+        callback(None if error else {"search": search}, error)
+
+    def test_spotify_links_by_mouse_and_keyboard(self):
+        w = self.widget
+        item = spotify_item()
+        w.set_data(track(playing=False, art="https://example.invalid/cover") | item)
+        w.wave.setFocus()
+        tab_stops = set()
+        while (focused := self.app.focusWidget()) not in tab_stops:
+            self.assertIsNotNone(focused)
+            tab_stops.add(focused)
+            QTest.keyClick(focused, Qt.Key.Key_Tab)
+        for kind, field in (("track", "title"), ("album", "album"), ("artist", "artist")):
+            with self.subTest(kind=kind):
+                link = w.links[kind]
+                self.assertEqual(link.text(), item[field])
+                self.assertIn(item[field], link.accessibleName())
+                self.assertTrue(link.shortcut().isEmpty())
+                self.assertEqual(link.cursor().shape(), Qt.CursorShape.PointingHandCursor)
+                self.assertIn(link, tab_stops)
+                QTest.mouseClick(link, Qt.MouseButton.LeftButton)
+                self.finish_open(kind, item)
+                link.setFocus()
+                self.assertIs(self.app.focusWidget(), link)
+                for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+                    QTest.keyClick(link, key)
+                    self.finish_open(kind, item)
+        self.assertFalse(w.playing())
+        self.assertEqual(w.wave.value(), 1000)
+        self.assertFalse(self.api.toasts)
+
+    def test_artist_menu_keeps_original_credits_when_song_changes(self):
+        names = ["A&B", "Singer, Jr.", "Guest"]
+        item = spotify_item(artist=", ".join(names), artist_names=names,
+                            artist_uris=["spotify:artist:" + c * 22 for c in "ABC"])
+        w = self.widget
+        song = track() | deepcopy(item)
+        w.set_data(song)
+        link = w.links["artist"]
+        QTest.keyClick(link, Qt.Key.Key_Return)
+        menu = link.findChild(QMenu)
+        self.assertIsNotNone(menu)
+        self.assertTrue(menu.isVisible())
+        self.assertFalse(self.api.pending_links)
+        self.assertEqual([a.text() for a in menu.actions()], [n.replace("&", "&&") for n in names])
+        w.set_data(track(track_id="/track/two"))
+        song["artist_names"].clear()
+        song["artist_uris"].clear()
+        menu.setActiveAction(menu.actions()[1])
+        QTest.keyClick(menu, Qt.Key.Key_Return)
+        self.finish_open("artist", item, artist_index=1)
+
+    def test_sparse_artist_credits_preserve_indices_and_skip_empty_menus(self):
+        w = self.widget
+        item = spotify_item(artist_names=["", "A&B"], artist_uris=["", "spotify:artist:" + "A" * 22])
+        w.set_data(track() | item | {"artist_names": [None, " A&B "]})
+        link = w.links["artist"]
+        QTest.mouseClick(link, Qt.MouseButton.LeftButton)
+        self.finish_open("artist", item, artist_index=1)
+        item = spotify_item(artist_names=["", ""], artist_uris=["", ""])
+        w.set_data(track() | item)
+        QTest.mouseClick(link, Qt.MouseButton.LeftButton)
+        self.finish_open("artist", item, search=True)
+        self.assertIsNone(link.findChild(QMenu))
+
+    def test_links_ignore_track_switch_during_press_but_allow_position_polls(self):
+        w = self.widget
+        song = track(artist="Singer, Jr.")
+        w.set_data(song)
+        link = w.links["artist"]
+        QTest.mousePress(link, Qt.MouseButton.LeftButton)
+        self.assertTrue(link.isDown())
+        w.set_data(song | {"track_id": "/track/two"})
+        QTest.mouseMove(link, QPoint(2, 2))
+        QTest.mouseRelease(link, Qt.MouseButton.LeftButton)
+        self.assertFalse(self.api.pending_links)
+        QTest.keyPress(link, Qt.Key.Key_Space)
+        self.assertTrue(link.isDown())
+        w.set_data(song)
+        QTest.keyRelease(link, Qt.Key.Key_Space)
+        self.assertFalse(self.api.pending_links)
+        QTest.mousePress(link, Qt.MouseButton.LeftButton)
+        w.set_data(w.data | {"position": 21})
+        QTest.mouseRelease(link, Qt.MouseButton.LeftButton)
+        # Another player may provide only a display name, even one containing a comma.
+        item = {k: w.data[k] for k in ("spotify", "track_id", "title", "artist", "album")}
+        self.finish_open("artist", item, search=True)
+        self.assertEqual(len(self.api.toasts), 1)
+        self.assertIn("search", self.api.toasts[0].lower())
+
+    def test_navigation_error_does_not_replace_new_playback_state(self):
+        w = self.widget
+        item = spotify_item()
+        w.set_data(track() | item)
+        QTest.mouseClick(w.links["track"], Qt.MouseButton.LeftButton)
+        w.set_data(track(title="Next song", bpm=125, position=40))
+        self.finish_open("track", item, error="private launcher details")
+        self.assertEqual(len(self.api.toasts), 1)
+        self.assertNotIn("private launcher details", self.api.toasts[0])
+        self.assertEqual(w.links["track"].text(), "Next song")
+        self.assertEqual(w.wave.value(), 2000)
+        self.assertEqual(w.bpm, 125)
+
+    def test_missing_metadata_does_not_leave_clickable_placeholders(self):
+        w = self.widget
+        w.set_data(track() | spotify_item())
+        w.set_data(track(artist="", album=""))
+        self.assertTrue(w.links["track"].isEnabled())
+        self.assertFalse(w.links["artist"].isEnabled())
+        self.assertFalse(w.links["album"].isVisible())
+        w.set_data({"available": False})
+        for link in w.links.values():
+            self.assertFalse(link.isVisible() and link.isEnabled())
 
     def test_record_speed_changes_but_playback_time_does_not(self):
         for bpm in (60, 120, 180):
@@ -244,12 +380,25 @@ class SpotifyTests(unittest.TestCase):
     def test_two_widgets_and_compact_layouts(self):
         other = self.make_widget()
         for widget in (self.widget, other):
-            widget.set_data(track(title="A long title " * 20, bpm=180))
+            widget.set_data(track(title="A long title " * 20, artist="Artist " * 20,
+                                  album="Album " * 20, bpm=180))
             for width, height in ((220, 104), (330, 144), (192, 360), (600, 320)):
                 widget.resize(width, height)
                 self.app.processEvents()
                 self.assertFalse(widget.grab().isNull())
                 self.assertTrue(widget.rect().contains(widget.wave.geometry()))
+                controls = [widget.wave, widget.badge, widget.device, *widget.order.controls.values()]
+                for kind in ("album", "track", "artist"):
+                    with self.subTest(size=(width, height), kind=kind):
+                        link = widget.links[kind]
+                        rect = link.geometry()
+                        self.assertTrue(link.isVisible() and link.isEnabled())
+                        self.assertTrue(rect.isValid() and widget.rect().contains(rect))
+                        self.assertIs(widget.childAt(rect.center()), link)
+                        for other_control in controls:
+                            self.assertFalse(rect.intersects(other_control.geometry()),
+                                             other_control.accessibleName())
+                        controls.append(link)
         self.dialog()
         self.dialog()
         self.widget.hide()

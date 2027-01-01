@@ -5,16 +5,17 @@ import random
 import shutil
 import sys
 import time
+from html import escape
 from pathlib import Path
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QRectF, QPointF, QTimer, QProcess, QTemporaryDir
-from PyQt6.QtGui import (QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap,
+from PyQt6.QtGui import (QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPainterPath, QPen, QPixmap,
                          QLinearGradient, QRadialGradient, QConicalGradient, QPolygonF,
                          QTextCursor, QTextCharFormat, QTextBlockFormat)
 from PyQt6.QtWidgets import (QAbstractButton, QWidget, QSlider, QPushButton,
                              QVBoxLayout, QHBoxLayout, QPlainTextEdit,
-                             QTextBrowser, QLabel, QDialog, QSpinBox)
+                             QTextBrowser, QLabel, QDialog, QMenu, QSpinBox)
 
 from tempo_math import tapped
 from tempo_source import Probe
@@ -419,6 +420,96 @@ class TempoDialog(QDialog):
         self.hint.setText(note)
 
 
+def spotify_item(data):
+    """Detach only the visible credits and identifiers from a player status reply."""
+    item={}
+    if not data.get('available'):return item
+    if 'spotify' in data:item['spotify']=data['spotify'] is True
+    for key in ('title','artist','album','track_id','url','album_uri'):
+        value=data.get(key)
+        if isinstance(value,str) and value[:1024].strip():
+            item[key]=value[:1024].strip()
+    for key in ('artist_names','artist_uris'):
+        values=data.get(key)
+        if isinstance(values,(list,tuple)) and values:
+            # Keep indices aligned even when a credit lacks an identifier.
+            item[key]=[v[:1024].strip() if isinstance(v,str) else '' for v in values[:32]]
+    return item
+
+
+class SpotifyLink(Control):
+    """A single line of player metadata with a hit area matching the elided text."""
+    def __init__(self,owner,kind,color):
+        super().__init__(owner,kind,'',self.activate)
+        self.color=color
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+
+    def place(self,x,y,width,face,label,action):
+        active=bool(action)
+        self.setEnabled(active)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents,not active)
+        self.setCursor(Qt.CursorShape.PointingHandCursor if active else Qt.CursorShape.ArrowCursor)
+        self.setText(label)
+        self.setShortcut(QKeySequence())  # An ampersand in a name isn't a mnemonic.
+        self.setAccessibleName(f'{action} · {label}' if active else label)
+        self.setToolTip('<qt>'+escape(self.accessibleName())+'</qt>' if active else '')
+        self.face=face
+        fm=QFontMetrics(face)
+        line=' '.join(label.split())
+        if self.key=='album':line=line.upper()
+        self.line=fm.elidedText(line,Qt.TextElideMode.ElideRight,max(0,width-4))
+        self.setGeometry(x,y,min(width,fm.horizontalAdvance(self.line)+4),fm.height())
+        self.setVisible(bool(self.line))
+        self.update()
+
+    def paintEvent(self,e):
+        p=QPainter(self)
+        f=QFont(self.face)
+        f.setUnderline(self.isEnabled() and (self.underMouse() or self.hasFocus()))
+        p.setFont(f)
+        p.setPen(WHITE if self.isDown() else self.color)
+        p.drawText(self.rect().adjusted(2,0,0,0),LEFT,self.line)
+
+    def cancel_press(self):
+        self.origin=None
+        self.setDown(False)
+
+    def mouseMoveEvent(self,e):
+        # QAbstractButton otherwise re-arms a cancelled click on pointer movement.
+        if self.origin is not None:super().mouseMoveEvent(e)
+
+    def activate(self):
+        item=self.parentWidget().item
+        names=item.get('artist_names',[]) if self.key=='artist' else []
+        credits=[(i,name) for i,name in enumerate(names) if name]
+        if len(credits)<2:
+            self.open_item(item,credits[0][0] if credits and len(names)>1 else None)
+            return
+        menu=QMenu(self)
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.setToolTipsVisible(True)
+        for i,name in credits:
+            label=menu.fontMetrics().elidedText(' '.join(name.split()),Qt.TextElideMode.ElideRight,360)
+            action=menu.addAction(label.replace('&','&&'))
+            action.setToolTip('<qt>'+escape(name)+'</qt>')
+            action.triggered.connect(lambda checked=False,index=i:self.open_item(item,index))
+        menu.popup(self.mapToGlobal(self.rect().bottomLeft()))
+
+    def open_item(self,item,artist_index=None):
+        args={'kind':self.key,'item':item}
+        if artist_index is not None:args['artist_index']=artist_index
+        api=self.parentWidget().api
+        def done(value,error):
+            if sip.isdeleted(self):return
+            if error:
+                api.toast(self.tr('Could not open Spotify. Check that it is installed and try again.'))
+            elif isinstance(value,dict) and value.get('search'):
+                api.toast({'track':self.tr('Opened a Spotify search for this song.'),
+                           'album':self.tr('Opened a Spotify search for this album.'),
+                           'artist':self.tr('Opened a Spotify search for this artist.')}[self.key])
+        api.rpc('openSpotify',args,done)
+
+
 class Spotify(QWidget):
     def __init__(self,api):
         super().__init__()
@@ -439,6 +530,9 @@ class Spotify(QWidget):
         self.stars=[(rng.random(),rng.random(),rng.uniform(.5,1.4),rng.uniform(13,31)) for _ in range(70)]
         self.device=Control(self,'device','This laptop',self.details)
         self.badge=Control(self,'tempo','Tempo',self.details)
+        self.item=None
+        self.links={k:SpotifyLink(self,k,c) for k,c in
+                    [('album',LAV),('track',WHITE),('artist',QColor('#e7d8ff'))]}
         self.order=Order(self,'transport',('previous','play','next'))
         self.order.add('previous','Previous track',lambda:self.request('previous'))
         self.order.add('play','Connect Spotify',self.play)
@@ -517,7 +611,14 @@ class Spotify(QWidget):
             # Discard partial audio when another controller seeks during the sample.
             jump=(data.get('position') or 0)-(self.data.get('position') or 0)-(now-self.when)
             if abs(jump)>2:self.probe.release()
+        item=spotify_item(data)
+        changed=item!=self.item or available!=bool(self.data.get('available'))
         self.data=data
+        if changed:
+            # A release following a track change must never open the new song.
+            for link in self.links.values():link.cancel_press()
+            self.item=item
+            if hasattr(self,'track'):self.arrange_links()
         self.when=now
         for k in ['previous','next']:
             self.order.controls[k].setEnabled(available)
@@ -613,31 +714,77 @@ class Spotify(QWidget):
         self.badge.setGeometry(m-4,m//2,min(128,w-2*m-dw),bh)
         if compact:
             size=round(min(h*.23,w*.136,60))
-            x,y=w*.64,h*.47
-            radius=min(w*.115,h*.19)
+            wave_y=h-size-6
+            self.wave.setGeometry(m+size,wave_y,w-(m+size)*2,max(8,min(round(size*.68),h-wave_y-14)))
+            top=bh+m//2
+            self.track=QRectF(m,top,w*.46-m,self.wave.y()-top)
+            x,y=w*.64,self.track.center().y()
+            # The rotating can's corners sweep a radius of 1.21 times the vinyl's.
+            radius=min(w*.115,h*.19,max(0,self.track.height()/2.42))
             self.art=(x,y,radius)
-            self.track=QRectF(m,bh+m//2,w*.46-m,h-bh-m//2-size-4)
             slots=[(m+size*.5,h-size*.6),(w-m-size*.5,y),(w-m-size*.5,h-size*.6)]
-            self.wave.setGeometry(m+size,h-size-6,w-(m+size)*2,round(size*.68))
         else:
             size=round(min(h*.126,w*.17,82))
+            button_y=h-size*.69-6
             if tall:
-                radius=min(w*.315,h*.153)
+                radius=min(w*.315,h*.153,(h*.30-bh-m//2)/1.21)
                 self.art=(w*.5,h*.30,radius)
-                self.track=QRectF(m,h*.50,w-2*m,h*.17)
-                self.wave.setGeometry(m,int(h*.69),w-m*2,24)
+                wave_y=int(h*.69)
+                # Reserve the time labels below the wave for any button order.
+                self.wave.setGeometry(m,wave_y,w-m*2,min(24,round(button_y-size*.5)-wave_y-14))
+                self.track=QRectF(m,h*.50,w-2*m,self.wave.y()-h*.50)
                 cx=w*.5
             else:
-                radius=min(w*.206,h*.298)
+                radius=min(w*.206,h*.298,(h*.49-bh-m//2)/1.21)
                 self.art=(w*.74,h*.49,radius)
                 self.track=QRectF(m,bh+m*.6,w*.47-m,h*.60-bh-m*.6)
                 self.wave.setGeometry(m,int(h*.62),round(w*.43),24)
                 cx=m+w*.212
-            slots=[(cx+(i-1)*size*1.14,h-size*.69-6) for i in range(3)]
+            slots=[(cx+(i-1)*size*1.14,button_y) for i in range(3)]
         for name,(x,y) in zip(self.order.names,slots):
             sz=size if name=='play' else round(size*.84)
             self.order.controls[name].setGeometry(round(x-sz*.5),round(y-sz*.5),sz,sz)
+        self.arrange_links()
         self.bg=QPixmap()
+
+    def arrange_links(self):
+        tr=self.track
+        width,room=int(tr.width()),int(tr.height())
+        title=self.item.get('title')
+        artists=[name for name in self.item.get('artist_names',[]) if name]
+        artist=self.item.get('artist') or ', '.join(artists)[:1024]
+        album=self.item.get('album')
+        labels={'track':title or 'Spotify','album':album,
+                'artist':artist or ('Unknown artist' if self.data.get('available') else 'Start a song')}
+        actions={'track':title and self.tr('Open song in Spotify'),
+                 'album':album and self.tr('Open album in Spotify'),
+                 'artist':artist and (self.tr('Choose an artist in Spotify') if len(artists)>1
+                                      else self.tr('Open artist in Spotify'))}
+        # Measure with the same fonts used for drawing. Compact tiles still get
+        # three distinct lines, with a larger title when the full name fits.
+        px=max(16,round(min(width*.20,room*.38,96)))
+        while px>max(18,room*.20) and QFontMetrics(font(px,700)).horizontalAdvance(labels['track'])>width-4:
+            px-=1
+        rows=['album','track','artist'] if album else ['track','artist']
+        while True:
+            small=min(px-4,25,max(11,round(px*.53)))
+            faces={'album':font(min(px-4,16,max(11,small*.6)),600),
+                   'track':font(px,700),'artist':font(small)}
+            used=sum(QFontMetrics(faces[k]).height() for k in rows)
+            if used<=room:break
+            if px>12:px-=1
+            elif 'album' in rows:rows.remove('album')
+            elif rows:rows.pop()
+            else:break
+        gap=min(round(px*.12),(room-used)//max(1,len(rows)-1))
+        y=round(tr.y()+(room-used-gap*(len(rows)-1))/2)
+        for key,link in self.links.items():
+            if key not in rows or width<16:
+                link.hide()
+                link.setEnabled(False)
+                continue
+            link.place(round(tr.x()),y,width,faces[key],labels[key],actions[key])
+            y+=link.height()+gap
 
     def sky(self):
         w,h=self.width(),self.height()
@@ -701,19 +848,6 @@ class Spotify(QWidget):
         p.rotate(13+self.can_phase)
         image(p,QRectF(-r*.448,-r*1.12,r*.896,r*2.24),self.can)
         p.restore()
-        tr=self.track
-        title=self.data.get('title') or 'Spotify'
-        artist=self.data.get('artist') or ('Unknown artist' if self.data.get('available') else 'Start a song')
-        big=tr.height()>=116 and tr.width()>145
-        titlepx=max(17,min(tr.width()*.20,tr.height()*.38,96))
-        while titlepx>max(18,tr.height()*.20) and len(title)*titlepx*.52>tr.width():
-            titlepx-=1
-        small=max(11,min(25,titlepx*.53))
-        middle=tr.center().y()
-        if big:
-            text(p,QRectF(tr.x(),middle-.67*titlepx-27,tr.width(),26),(self.data.get('album') or 'Isbjørn · Dusk').upper(),min(16,max(11,small*.6)),LAV,600)
-        text(p,QRectF(tr.x(),middle-.7*titlepx-small*.25,tr.width(),titlepx*1.35),title,titlepx,WHITE,700)
-        text(p,QRectF(tr.x(),middle+.56*titlepx-small*.22,tr.width(),small*1.6),artist,small,QColor('#e7d8ff'))
         timebox=QRectF(self.wave.x(),self.wave.y()+self.wave.height()-2,self.wave.width(),16)
         pos=self.wave.value()*self.length/10000
         def fmt(t):

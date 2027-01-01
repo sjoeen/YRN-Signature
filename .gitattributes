@@ -2,3 +2,6 @@
 *.png binary
 *.md text eol=lf
 *.sh text eol=lf
+# Preserve the original CRLF endings in the two unnormalized Python sources.
+desktop/backend.py whitespace=cr-at-eol,blank-at-eol,blank-at-eof,space-before-tab
+desktop/personal.py whitespace=cr-at-eol,blank-at-eol,blank-at-eof,space-before-tab
