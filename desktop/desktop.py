@@ -380,14 +380,15 @@ class Desktop(Workspace,Panels,QWidget):
         return True
     def focusNextPrevChild(self,forward):
         center=getattr(self,'center',None)
-        if not center or sip.isdeleted(center) or ((not self.free or self.full) and not self.shelf.isVisible()):
-            return super().focusNextPrevChild(forward)
+        if not center or sip.isdeleted(center):return super().focusNextPrevChild(forward)
         start=self.focusWidget()
         if start is None:start=self
         # Hiding Controls also asks Qt for the next tab stop. Return to the
         # user's previous control instead of arming a random header button.
         if not center.isVisible() and center.isAncestorOf(start):
             if self._restore_control(getattr(center,'return_focus',None)):return True
+        if (not self.free or self.full) and not self.shelf.isVisible():
+            return super().focusNextPrevChild(forward)
         # Skip controls covered by another floating tile, without moving the
         # tiles or taking focus away from the exposed part of a lower tile.
         nxt=start

@@ -425,23 +425,29 @@ with tempfile.TemporaryDirectory() as home:
     assert desk.panel and not desk.shelf.isVisible()
     QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Escape)
     assert not desk.panel
-    anchor.setFocus()
-    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Space)
-    assert desk.shelf.cards[0].hasFocus()
-    QTest.keySequence(desk.windowHandle(), QKeySequence('Ctrl+Alt+C'))
-    assert desk.center.isVisible() and not desk.shelf.isVisible()
-    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Escape)
-    assert not desk.center.isVisible() and anchor.hasFocus()
-    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Space)
+
+    def reopen_previews():
+        anchor.setFocus()
+        QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Space)
+        assert desk.shelf.cards[0].hasFocus()
+        QTest.keySequence(desk.windowHandle(), QKeySequence('Ctrl+Alt+C'))
+        assert desk.center.isVisible() and not desk.shelf.isVisible()
+        QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Escape)
+        assert not desk.center.isVisible() and anchor.hasFocus()
+        QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Space)
+        assert desk.shelf.cards[0].hasFocus() and len(desk.board) == 3
+
+    reopen_previews()
     QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Right)
     assert desk.shelf.cards[1].hasFocus()
     QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Return)
     assert desk.current == 'Today#2' and not desk.shelf.isVisible()
+    desk.set_free(False)
+    reopen_previews()
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Escape)
     # One Escape closes only the topmost target, including native key delivery.
     desk.expand('Focus')
-    anchor.setFocus()
-    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Space)
-    assert desk.shelf.isVisible()
+    reopen_previews()
     dialog = QDialog(timer)
     dialog.show()
     dialog.activateWindow()
@@ -454,6 +460,7 @@ with tempfile.TemporaryDirectory() as home:
     QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Escape)
     assert not desk.shelf.isVisible() and desk.full == 'Focus'
     desk.dismiss_all()
+    desk.set_free(True)
     flush()
     print('PASS hover previews disarm hidden buttons and preserve editor and preview navigation')
 
