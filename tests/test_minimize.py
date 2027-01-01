@@ -43,6 +43,19 @@ def sidebar(name):
     click(next(b for b in desk.buttons if b.name == name and b.isVisible()))
 
 
+def tab_cycle(key):
+    start = app.focusWidget()
+    seen = [start]
+    for _ in range(100):
+        QTest.keyClick(desk.windowHandle(), key)
+        current = app.focusWidget()
+        if current is start:
+            return seen
+        assert current is not None and current not in seen
+        seen.append(current)
+    raise AssertionError('Tab did not return to the starting control')
+
+
 with tempfile.TemporaryDirectory() as home:
     api = Api(Path(home))
     api.data.update(board=['Today', 'Focus'], pins=['Today', 'Gmail'], motion=False, free=True)
@@ -221,12 +234,7 @@ with tempfile.TemporaryDirectory() as home:
     # Tab should skip a covered tile in both directions without raising it.
     click(today.body.input)
     for key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
-        for _ in range(100):
-            QTest.keyClick(desk.windowHandle(), key)
-            assert not timer.isAncestorOf(app.focusWidget())
-            if today.body.input.hasFocus():
-                break
-        assert today.body.input.hasFocus()
+        assert not any(timer.isAncestorOf(w) for w in tab_cycle(key))
     assert today.isAncestorOf(desk.area.childAt(timer.geometry().center()))
     # An exposed button on a partially covered tile is still a valid tab stop.
     desk.bounds.update(Today=[.68, .05, .25, .9], Focus=[.02, .28, .68, .5])
@@ -264,6 +272,109 @@ with tempfile.TemporaryDirectory() as home:
     desk.dismiss_all()
     flush()
     print('PASS middle-click, Tab traversal and Controls dismissal respect floating widget coverage')
+
+    # An empty command list remains a Tab stop even though bool(rows) is False.
+    desk.open('Terminal')
+    desk.open('Focus')
+    desk.bounds.update(Terminal=[.12, .13, .6, .63], Focus=[.12, .13, .6, .63])
+    desk.toggle_rail()
+    flush()
+    terminal, timer = desk.tiles['Terminal'], desk.tiles['Focus']
+    click(timer.body.action)
+    desk.switch_to('Terminal')
+    terminal.body.show_commands()
+    terminal.body.search.setText('zzz_no_matches')
+    flush()
+    rows = terminal.body.rows
+    assert rows.count() == 0 and rows.isVisible() and terminal.body.search.hasFocus()
+    for key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+        assert rows in tab_cycle(key)
+    rows.setFocus()
+    QTest.keySequence(desk.windowHandle(), QKeySequence('Ctrl+Alt+C'))
+    assert desk.center.isVisible()
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Escape)
+    flush()
+    assert rows.hasFocus()
+    desk.switch_to('Focus')
+    timer.body.action.setFocus()
+    flush()
+    for key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+        assert not any(terminal.isAncestorOf(w) for w in tab_cycle(key))
+    desk.toggle_rail()
+    print('PASS empty command lists support Tab and Controls focus restoration only when exposed')
+
+    # The lower Close button starts just beyond the upper tile's right edge.
+    # Shrink the screen while both sessions are parked, then restore them.
+    desk.switch_to('Terminal')
+    flush()
+    close = action('Focus', 'Close')
+    center = close.mapTo(desk.area, close.rect().center()).x()
+    desk.bounds['Focus'][0] += (terminal.geometry().right() - center + 3) / desk.area.width()
+    desk.arrange()
+    flush()
+    for _ in range(100):
+        if close.hasFocus():
+            break
+        QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Tab)
+    assert close.hasFocus() and desk.childAt(close.mapTo(desk, close.rect().center())) is close
+    api.set('layouts', [dict(name='Solo', board=['Today'], free=True)])
+    QTest.keySequence(desk.windowHandle(), QKeySequence('Ctrl+Alt+L'))
+    flush()
+    click(desk.panel.cards[0])
+    assert {'Terminal', 'Focus'} <= desk.parked.keys()
+    desk.resize(850, 660)
+    flush()
+    click(desk.layoutFeedback.undo)
+    assert terminal.isAncestorOf(desk.childAt(close.mapTo(desk, close.rect().center())))
+    assert not close.hasFocus()
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Space)
+    flush()
+    assert desk.tiles['Focus'] is timer and timer.body.timer.isActive()
+    desk.resize(1280, 800)
+    flush()
+    print('PASS Undo after resize skips a newly covered Close button on a running timer')
+
+    # A middle click can focus an exposed Close while the front tile is
+    # sliding over it. Advance the animation directly to avoid timing races.
+    right = [.45, .1, .54, .65]
+    desk.bounds.update(Terminal=[.1, .1, .54, .65], Focus=right.copy())
+    desk.switch_to('Terminal')
+    flush()
+    api.set('motion', True)
+    api.set('layouts', [dict(name='Pair', board=desk.board.copy(), free=True,
+                             bounds={key: right.copy() for key in desk.board})])
+    QTest.keySequence(desk.windowHandle(), QKeySequence('Ctrl+Alt+L'))
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Return)
+    slide = terminal._fadeAnim
+    slide.pause()
+    slide.setCurrentTime(100)
+    point = close.mapTo(desk, close.rect().center())
+    assert desk.childAt(point) is close
+    QTest.mouseClick(desk.windowHandle(), Qt.MouseButton.MiddleButton, pos=point)
+    assert close.hasFocus()
+    slide.setCurrentTime(slide.duration())
+    assert terminal.isAncestorOf(desk.childAt(point)) and not close.hasFocus()
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Space)
+    flush()
+    assert desk.tiles['Focus'] is timer and timer.body.timer.isActive()
+    api.set('motion', False)
+    print('PASS a sliding widget cannot leave a covered Close button armed')
+
+    # A native activation can raise a tile without asking Qt to take focus.
+    desk.switch_to('Focus')
+    close.setFocus()
+    assert desk.childAt(point) is close
+    desk.switch_to('Terminal', focus=False)
+    assert terminal.isAncestorOf(desk.childAt(point))
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Space)
+    flush()
+    assert desk.tiles['Focus'] is timer and timer.body.timer.isActive() and desk.area.hasFocus()
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Tab)
+    assert app.focusWidget() is not None and not desk.area.hasFocus()
+    assert not timer.isAncestorOf(app.focusWidget())
+    desk.dismiss_all()
+    flush()
+    print('PASS external activation cannot send Space through to an obscured timer')
 
     # Qt's next tab stop may be a button on a completely covered floating tile.
     for _ in range(4):

@@ -152,12 +152,11 @@ class Panels:
                     for key in stacking:
                         if key in self.board:self.tiles[key].raise_()
                 field=prior_focus
-                if field and sip.isdeleted(field) and prior_field and current in self.tiles:
+                if field is not None and sip.isdeleted(field) and prior_field and current in self.tiles:
                     field=next((w for w in self.tiles[current].body.findChildren(QLineEdit)
                                 if w.accessibleName()==prior_field and w.isVisible()),None)
-                if field and not sip.isdeleted(field) and field.isVisible() and field.isEnabled():
-                    field.setFocus()
-                else:self.focus_current()
+                # A resize while the layout was active can cover the old field.
+                if not self._restore_control(field):self.focus_current()
                 self.toast('Previous layout restored')
             apply(item)
             self.layoutFeedback=LayoutFeedback(self,item['name']+' applied',undo)
