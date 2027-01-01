@@ -16,12 +16,12 @@ from PyQt6 import sip
 from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtQml import QJSEngine
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QComboBox, QPushButton
+from PyQt6.QtWidgets import QApplication, QComboBox, QLabel, QPushButton
 from common import Api, STYLE, backend
 from brave_tile import BraveTile
 from desktop import Desktop
 from personal import Browser, ENGINES
-from preferences import Preferences
+from preferences import Preferences, Switch
 from stories import present, stories
 import browser_tabs
 import window_links
@@ -188,6 +188,39 @@ class BraveTiles(TestCase):
         chooser.setCurrentText('Firefox')
         self.assertEqual(self.api.get('Browser'), dict(prefs, browser='Firefox'))
         self.assertIs(type(self.open_browser()), Browser)
+        self.api.rpc.assert_not_called()
+
+    def test_switching_browser_updates_unsaved_defaults_without_replacing_open_tabs(self):
+        prefs = dict(self.api.data['Browser'], browser='Ion tabs')
+        self.api.data['Browser'] = prefs.copy()
+        tabs = self.open_browser()
+        tabs.address.setText('draft')
+        settings = Preferences('Browser', self.api)
+        self.addCleanup(sip.delete, settings)
+        combos = {w.accessibleName(): w for w in settings.findChildren(QComboBox)}
+        chooser, shape = combos['Browser'], combos['Shortcut shape']
+        clock, = [w for w in settings.findChildren(Switch) if w.accessibleName() == 'Clock and date']
+        hint, = [w for w in settings.findChildren(QLabel) if 'Files, Notes, Calendar and Focus' in w.text()]
+        self.assertEqual(chooser.currentText(), 'Built-in tabs')
+        self.assertEqual(self.api.get('Browser'), prefs)
+        for name, expected, enabled in [('Brave', 'Rounded', True), ('Built-in tabs', 'Circle', False),
+                                        ('Brave', 'Rounded', True)]:
+            chooser.setCurrentText(name)
+            self.assertEqual(shape.currentText(), expected)
+            self.assertEqual(clock.isChecked(), enabled)
+            self.assertEqual(hint.isHidden(), name != 'Built-in tabs')
+            self.assertEqual(self.api.get('Browser'), dict(prefs, browser=name))
+        self.host.duplicate('Browser')
+        self.assertIs(type(self.host.tiles['Browser#2'].body), BraveTile)
+        self.assertIs(self.host.tiles['Browser'].body, tabs)
+        self.assertEqual(tabs.address.text(), 'draft')
+        shape.setCurrentText('Square')
+        clock.click()
+        chooser.setCurrentText('Built-in tabs')
+        chooser.setCurrentText('Brave')
+        self.assertEqual(shape.currentText(), 'Square')
+        self.assertFalse(clock.isChecked())
+        self.assertEqual(self.api.get('Browser'), dict(prefs, browser='Brave', shape='Square', clock=False))
         self.api.rpc.assert_not_called()
 
     def test_search_only_fits_a_new_active_brave_window(self):

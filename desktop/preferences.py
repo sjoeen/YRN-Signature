@@ -951,10 +951,10 @@ class Preferences(QWidget):
         prefs=self.api.get('Browser',{})
         def select(title,field,values,default):
             return self.choice(title,values,prefs.get(field,default),lambda v:self.pref('Browser',field,v))
-        default=backend.default_browser()
-        if prefs.get('browser')=='Ion tabs':prefs=dict(prefs,browser='Built-in tabs')
-        embedded=prefs.get('browser',default)=='Built-in tabs'
-        chooser=select('Browser','browser',('Built-in tabs',)+BROWSERS,default)
+        choice=prefs.get('browser') or backend.default_browser()
+        if choice=='Ion tabs':choice='Built-in tabs'
+        chooser=self.choice('Browser',('Built-in tabs',)+BROWSERS,choice,lambda v:self.pref('Browser','browser',v),
+                            'To switch browsers, open a new Browser widget or close and reopen the current one.')
         if not backend.DEV and not backend.WIN:
             for name,program in backend.BROWSERS.items():
                 idx=chooser.findText(name)
@@ -965,24 +965,40 @@ class Preferences(QWidget):
         select('Page colors in built-in tabs','scheme',('Dark','System'),'Dark')
         select('Fullscreen video in Brave and built-in tabs','videoFullscreen',('Fill widget','Fill display'),'Fill widget')
         self.card('Brave','Horizon opens a new Brave window and fits it to the widget on KDE. The browser runs with its own profile and Shields.')
-        self.card('Built-in tabs','Reopen the Browser widget after changing the browser. Built-in tabs use a separate local Chromium profile.')
+        self.card('Built-in tabs','Built-in tabs use a separate local Chromium profile.')
         select('Search engine','engine',ENGINES,'Brave')
         suggestions=SuggestionSwitch(self.api,lambda v:self.pref('Browser','onlineSuggestions',v))
         self.card(suggestions.accessibleName(),suggestions.accessibleDescription(),suggestions)
         self.section('Suggested sites')
-        if embedded:
-            self.card('New tab shortcuts','Edit these links to replace Files, Notes, Calendar and Focus. Remove all links to restore the four widgets.')
+        hint=label('Edit these links to replace Files, Notes, Calendar and Focus. '
+                   'Remove all links to restore the four widgets.','caption')
+        self.box.addWidget(hint)
         self.sites=[list(pair) for pair in prefs.get('sites',DEFAULT_SITES)][:6]
         self.siteBox=QVBoxLayout()
         self.siteBox.setSpacing(6);self.box.addLayout(self.siteBox)
         self.showSites()
         self.section('Horizon')
-        select('Shortcut shape','shape',['Rounded','Circle','Square'],'Circle' if embedded else 'Rounded')
-        for title,field in [('Shortcut labels','labels'),('Horizon landscape','scene'),('Clock and date','clock'),('Resume last visit','resume')]:
-            if field=='clock' and embedded:
-                switch=Switch(self.api,title,prefs.get(field,False),lambda v:self.pref('Browser','clock',v))
-                self.card(title,'',switch)
-            else:self.switchPref('Browser',title,field)
+        shape=select('Shortcut shape','shape',['Rounded','Circle','Square'],'Rounded')
+        self.switchPref('Browser','Shortcut labels','labels')
+        self.switchPref('Browser','Horizon landscape','scene')
+        clock=Switch(self.api,'Clock and date',prefs.get('clock',choice!='Built-in tabs'),
+                     lambda v:self.pref('Browser','clock',v))
+        self.card('Clock and date','',clock)
+        self.switchPref('Browser','Resume last visit','resume')
+
+        def refresh_defaults(browser):
+            embedded=browser=='Built-in tabs'
+            hint.setVisible(embedded)
+            # Display the new widget's defaults without saving them as user overrides.
+            current=self.api.get('Browser',{})
+            if 'shape' not in current:
+                with QSignalBlocker(shape):shape.setCurrentText('Circle' if embedded else 'Rounded')
+            enabled=not embedded
+            if 'clock' not in current and clock.isChecked()!=enabled:
+                with QSignalBlocker(clock):clock.setChecked(enabled)
+                clock.slide(enabled)
+        chooser.currentTextChanged.connect(refresh_defaults)
+        refresh_defaults(choice)
 
     def showSites(self,focus=None):
         clear(self.siteBox)
