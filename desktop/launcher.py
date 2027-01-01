@@ -60,8 +60,10 @@ class InstalledIcons(AppIcons):
 
 class AppGrid(QListWidget):
     """A single, horizontally paged row. Keep the items for keyboard navigation."""
-    def __init__(self, title, box, delegate=AppIcons):
+    def __init__(self, title, box, query, delegate=AppIcons):
         super().__init__()
+        self.query=query
+        self.results=[]
         self.setAccessibleName(title)
         self.setItemDelegate(delegate(self))
         self.setViewMode(QListView.ViewMode.IconMode)
@@ -119,12 +121,25 @@ class AppGrid(QListWidget):
         self.previous.setEnabled(bar.value()>bar.minimum())
         self.next.setEnabled(bar.value()<bar.maximum())
 
+    def scrollTo(self,index,hint=QAbstractItemView.ScrollHint.EnsureVisible):
+        bar=self.horizontalScrollBar()
+        before=bar.value()
+        super().scrollTo(index,hint)
+        # Qt scrolls only as far as the item, leaving a few pixels of cell
+        # padding offscreen. Align keyboard navigation with the page buttons.
+        cell=self.gridSize().width()
+        if cell>0 and before!=bar.value() and bar.minimum()<bar.value()<bar.maximum():
+            offset=bar.value()+(cell-1 if bar.value()>before else 0)
+            bar.setValue(offset//cell*cell)
+
     def page(self,step):
         bar=self.horizontalScrollBar()
+        before=bar.value()
         width=self.columns*self.gridSize().width()
         # The last page may overlap its predecessor if there are spare cells.
-        page=(bar.value()-1)//width if step<0 else bar.value()//width+1
+        page=(before-1)//width if step<0 else before//width+1
         bar.setValue(page*width)
+        if bar.value()==before:return
         self.select_visible()
         self.setFocus()
 
@@ -133,14 +148,47 @@ class AppGrid(QListWidget):
         if not self.currentItem():self.select_visible()
         super().focusInEvent(event)
 
-    def select_visible(self):
-        for i in range(self.count()):
-            item=self.item(i)
-            if item.isHidden():continue
-            rect=self.visualItemRect(item)
-            if self.viewport().rect().contains(rect):
-                self.setCurrentItem(item)
-                break
+    def select_visible(self,x=None):
+        # On a vertical arrow, stay as close as possible to the same column.
+        target=None
+        best=float('inf')
+        for item in self.results:
+            center=self.visualItemRect(item).center()
+            if not self.viewport().rect().contains(center):continue
+            distance=abs(center.x()-x) if x is not None else 0
+            if distance>=best:break
+            target,best=item,distance
+            if not distance:break
+        if target:self.setCurrentItem(target)
+
+    def keyboardSearch(self,text):
+        # Qt's built-in type-ahead can select a hidden entry.
+        if text:
+            self.query.setFocus()
+            self.query.insert(text)
+
+    def keyPressEvent(self,event):
+        key=event.key()
+        if key in (Key.Key_Home,Key.Key_End,Key.Key_Left,Key.Key_Right):
+            # QListView's icon mode uses the unfiltered model endpoints.
+            if self.results:
+                if key==Key.Key_Home:index=0
+                elif key==Key.Key_End:index=-1
+                else:
+                    step=1 if key==Key.Key_Right else -1
+                    if self.isRightToLeft():step=-step
+                    current=self.currentItem()
+                    index=self.results.index(current)+step if current in self.results else 0
+                    index=trim(index,0,len(self.results)-1)
+                self.setCurrentItem(self.results[index])
+                self.scrollTo(self.currentIndex())
+            return
+        if key in (Key.Key_PageUp,Key.Key_PageDown):
+            self.page(-1 if key==Key.Key_PageUp else 1)
+            return
+        # Ctrl+Space would deselect the item without changing Enter's target.
+        if key==Key.Key_Space and event.modifiers()==MOD.ControlModifier:return
+        super().keyPressEvent(event)
 
     def wheelEvent(self,event):
         steps=wheel_delta(self,event)
@@ -156,7 +204,7 @@ class AppGrid(QListWidget):
         icon_size=trim(size.height()-34,14,36)
         self.setIconSize(QSize(icon_size,icon_size))
         current=self.currentItem()
-        if current and not current.isHidden():self.scrollToItem(current)
+        if current and not current.isHidden():self.scrollTo(self.currentIndex())
 
     def add(self,icon,title,action,key):
         item=QListWidgetItem(icon,title,self)
@@ -170,6 +218,8 @@ class AppGrid(QListWidget):
             match=text in item.text().casefold()
             item.setHidden(not match)
             if match:visible.append(item)
+        self.results=visible
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus if visible else Qt.FocusPolicy.NoFocus)
         self.note.setText(empty)
         self.note.setVisible(not visible)
         self.horizontalScrollBar().setValue(0)
@@ -190,8 +240,8 @@ class AppLauncher(QWidget):
         self.query.addAction(host.api.icon('search'),QLineEdit.ActionPosition.LeadingPosition)
         self.query.setStyleSheet('QLineEdit {background:#181524; padding:9px 8px; border-radius:11px}')
         box.addWidget(self.query)
-        self.workspace=AppGrid('Workspace',box)
-        self.installed=AppGrid('Installed apps',box,InstalledIcons)
+        self.workspace=AppGrid('Workspace',box,self.query)
+        self.installed=AppGrid('Installed apps',box,self.query,InstalledIcons)
         self.status='Loading installed apps…'
         for name in APPS:
             self.workspace.add(host.api.icon(name),name+(' ↗' if name in DIRECT else ''),'workspace',name)
@@ -199,6 +249,7 @@ class AppLauncher(QWidget):
             grid.itemClicked.connect(self.pick)
             grid.itemActivated.connect(self.pick)
             grid.currentItemChanged.connect(self.highlight)
+            grid.installEventFilter(self)
         self.query.textChanged.connect(self.filter)
         self.query.returnPressed.connect(lambda:self.pick(self.highlighted))
         self.query.installEventFilter(self)
@@ -281,11 +332,11 @@ class AppLauncher(QWidget):
 
     def filter(self,*,keep=False):
         text=self.query.text().strip().casefold()
-        matches=self.workspace.matches(text,'No matches')+self.installed.matches(text,self.status)
+        # A delayed catalogue must leave the workspace page and selection alone.
+        workspace=self.workspace.results if keep else self.workspace.matches(text,'No matches')
+        matches=workspace+self.installed.matches(text,self.status)
         self.matches=matches
-        if keep and self.highlighted in matches:
-            self.choose(self.highlighted)
-            return
+        if keep and self.highlighted in matches:return
         self.highlighted=None
         for grid in (self.workspace,self.installed):grid.setCurrentRow(-1)
         if matches:self.choose(matches[0])
@@ -293,15 +344,22 @@ class AppLauncher(QWidget):
     def choose(self,item):
         grid=item.listWidget()
         grid.setCurrentItem(item)
-        grid.scrollToItem(item)
+        grid.scrollTo(grid.currentIndex())
 
     def eventFilter(self,obj,event):
-        if (obj is self.query and event.type()==QEvent.Type.KeyPress and
+        if (event.type()==QEvent.Type.KeyPress and
                 not event.modifiers() and event.key() in (Key.Key_Down,Key.Key_Up)):
-            if self.matches:
-                index=self.matches.index(self.highlighted) if self.highlighted in self.matches else -1
-                delta=1 if event.key()==Key.Key_Down else -1
-                self.choose(self.matches[(index+delta)%len(self.matches)])
+            down=event.key()==Key.Key_Down
+            if obj is self.query:
+                if self.matches:
+                    index=self.matches.index(self.highlighted) if self.highlighted in self.matches else -1
+                    self.choose(self.matches[(index+(1 if down else -1))%len(self.matches)])
+            else:
+                target=self.installed if down else self.workspace
+                if target is not obj and target.results:
+                    target.select_visible(obj.visualItemRect(obj.currentItem()).center().x())
+                    target.setFocus()
+                elif not down:self.query.setFocus()
             return True
         return super().eventFilter(obj,event)
 

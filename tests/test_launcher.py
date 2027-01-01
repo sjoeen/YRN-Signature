@@ -24,8 +24,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not exports.exists()
 
     from gi.repository import Gio
-    from PyQt6.QtCore import QEvent, QPoint, QRect, Qt
-    from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
+    from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
+    from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap, QWheelEvent
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication, QAbstractButton, QLineEdit, QListWidget, QStyleOptionViewItem
     from common import APPS, Api, STYLE, backend
@@ -119,6 +119,14 @@ with tempfile.TemporaryDirectory() as tmp:
     def onscreen(kind):
         return {uid for uid, item in rows(kind).items()
                 if item.listWidget().viewport().rect().contains(item.listWidget().visualItemRect(item).center())}
+
+    def wheel(view, delta):
+        viewport = view.viewport()
+        point = viewport.rect().center()
+        event = QWheelEvent(QPointF(point), QPointF(viewport.mapToGlobal(point)), QPoint(), QPoint(0, delta),
+                            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(viewport, event)
+        app.processEvents()
 
     # A short final entry with a 16px icon must not shrink every other item.
     # The last item still affects Qt's uniform sizing when filtered out.
@@ -275,9 +283,22 @@ with tempfile.TemporaryDirectory() as tmp:
     field, ready = open_apps()
     QTest.mouseClick(control('Next workspace page'), Qt.MouseButton.LeftButton)
     selected = next(uid for uid, item in rows('workspace').items() if item.isSelected())
-    ready([(f'demo{i}.desktop', f'Demo {i:02}', '') for i in range(53)], '')
+    page_before_reply = onscreen('workspace')
+    demos = [(f'demo{i}.desktop', f'Demo {i:02}', '') for i in range(53)]
+    ready(demos, '')
     app.processEvents()
-    assert selected in onscreen('workspace') and rows('workspace')[selected].isSelected()
+    assert onscreen('workspace') == page_before_reply and rows('workspace')[selected].isSelected()
+    # Vertical arrows change rows without paging either one or losing the column.
+    workspace = rows('workspace')[selected].listWidget()
+    installed = rows('launch')['demo0.desktop'].listWidget()
+    QTest.keyClick(workspace, Qt.Key.Key_Right)
+    neighbor = workspace.currentItem()
+    QTest.keyClick(workspace, Qt.Key.Key_Down)
+    assert installed.hasFocus() and rows('launch')['demo1.desktop'].isSelected()
+    QTest.keyClick(installed, Qt.Key.Key_Up)
+    assert workspace.hasFocus() and neighbor.isSelected() and onscreen('workspace') == page_before_reply
+    QTest.keyClick(workspace, Qt.Key.Key_Up)
+    assert field.hasFocus()
     QTest.mouseClick(control('Previous workspace page'), Qt.MouseButton.LeftButton)
     app.processEvents()
     first = {kind: onscreen(kind) for kind in ('workspace', 'launch')}
@@ -327,5 +348,91 @@ with tempfile.TemporaryDirectory() as tmp:
     assert list(rows('launch')) == ['late.desktop'], refreshed
     QTest.keyClick(field, Qt.Key.Key_Return)
     assert actions[4:] == [dict(action='launch', value='late.desktop')]
+
+    # Home and End in Qt's icon view can select hidden entries at either end.
+    host.resize(1150, 740)
+    for key, expected in [(Qt.Key.Key_Home, 10), (Qt.Key.Key_End, 19)]:
+        field, ready = open_apps()
+        ready(demos, '')
+        field.setText('Demo 1')
+        app.processEvents()
+        QTest.mouseClick(control('Next installed apps page'), Qt.MouseButton.LeftButton)
+        uid = f'demo{expected}.desktop'
+        view = rows('launch')[uid].listWidget()
+        assert view.hasFocus()
+        QTest.keyClick(view, key)
+        app.processEvents()
+        assert uid in onscreen('launch') and view.currentItem() is rows('launch')[uid]
+        assert view.currentItem().isSelected()
+        before = len(actions)
+        QTest.keyClick(view, Qt.Key.Key_Return)
+        assert not host.panel and actions[before:] == [dict(action='launch', value=uid)]
+
+    field, ready = open_apps()
+    ready(demos, '')
+    workspace = next(iter(rows('workspace').values())).listWidget()
+    view = rows('launch')['demo0.desktop'].listWidget()
+    field.setText('Demo 04')
+    app.processEvents()
+    # A wheel notch on an empty or single-page row must leave search active.
+    for listing in (workspace, view):
+        for delta in (-120, 120):
+            wheel(listing, delta)
+            assert field.hasFocus() and rows('launch')['demo4.desktop'].isSelected()
+    QTest.keyClick(field, Qt.Key.Key_Tab)
+    assert view.hasFocus()  # Skip the empty workspace row.
+    QTest.keyClick(view, Qt.Key.Key_Return)
+    assert not host.panel and actions[-1] == dict(action='launch', value='demo4.desktop')
+
+    field, ready = open_apps()
+    ready(demos, '')
+    field.setText('Demo')
+    app.processEvents()
+    view = rows('launch')['demo0.desktop'].listWidget()
+    view.setFocus()
+    first = onscreen('launch')
+    QTest.keyClick(view, Qt.Key.Key_PageDown)
+    app.processEvents()
+    second = onscreen('launch')
+    assert first.isdisjoint(second) and view.currentItem().isSelected()
+    QTest.keyClick(view, Qt.Key.Key_PageUp)
+    app.processEvents()
+    assert onscreen('launch') == first
+    wheel(view, -120)
+    assert onscreen('launch') == second
+    for _ in range(len(first)):
+        QTest.keyClick(view, Qt.Key.Key_Left)
+    app.processEvents()
+    assert view.currentRow() == 0 and not control('Previous installed apps page').isEnabled()
+    for _ in range(len(demos) - 1):
+        QTest.keyClick(view, Qt.Key.Key_Right)
+    app.processEvents()
+    assert view.currentRow() == 52 and not control('Next installed apps page').isEnabled()
+    # Scrolling beyond the last page cannot reset Enter to the first visible app.
+    wheel(view, -120)
+    for width in (320, 370, 1150):
+        host.resize(width, 488)
+        app.processEvents()
+        assert 'demo52.desktop' in onscreen('launch') and rows('launch')['demo52.desktop'].isSelected()
+        assert not control('Next installed apps page').isEnabled()
+    QTest.keyClick(view, Qt.Key.Key_Return)
+    assert not host.panel and actions[-1] == dict(action='launch', value='demo52.desktop')
+
+    # A sparse filter used to let Qt type-ahead highlight a non-matching app.
+    field, ready = open_apps()
+    ready(demos, '')
+    field.setText('5')
+    app.processEvents()
+    view = rows('launch')['demo5.desktop'].listWidget()
+    view.setFocus()
+    QTest.keyClick(view, Qt.Key.Key_Right)
+    assert rows('launch')['demo15.desktop'].isSelected()
+    QTest.keyClick(view, Qt.Key.Key_Space, Qt.KeyboardModifier.ControlModifier)
+    assert rows('launch')['demo15.desktop'].isSelected()
+    QTest.keyClick(view, Qt.Key.Key_2)
+    assert field.hasFocus() and field.text() == '52' and rows('launch')['demo52.desktop'].isSelected()
+    QTest.keyClick(field, Qt.Key.Key_Return)
+    assert not host.panel and actions[-1] == dict(action='launch', value='demo52.desktop')
+
     host.close()
     print('PASS sidebar and Ctrl+K, Gio overrides, labels, icons, stale replies, errors, resize and keyboard launch')
