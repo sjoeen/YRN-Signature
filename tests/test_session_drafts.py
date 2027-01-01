@@ -102,6 +102,34 @@ class SessionDrafts(TestCase):
         self.assertEqual(field.text(), '')
         self.assert_disposable()
 
+    def check_undo_after_tab_close(self, *, address):
+        browser = self.browser()
+        original = browser.stack.currentWidget()
+        browser.new_tab()
+        other = browser.stack.currentWidget().q
+        other.setText('Keep this search')
+        browser.focus_url()
+        QTest.keyClicks(browser.address, 'Keep this address')
+        browser.cycle(-1)
+        click(browser.address if address else original.q)
+        self.api.set('layouts', [dict(name='Web', board=['Browser'])])
+        self.apply('Web')
+        # The tabs have identically named search fields and share an address bar.
+        browser.close_tab(0)
+        flush()
+        self.assertTrue(sip.isdeleted(original))
+        click(self.desk.layoutFeedback.undo)
+        self.assertTrue(other.isVisible())
+        QTest.keyClick(self.desk.windowHandle(), Qt.Key.Key_X)
+        self.assertEqual(other.text(), 'Keep this search')
+        self.assertEqual(browser.address.text(), 'Keep this address')
+
+    def test_undo_after_closing_a_tab_with_search_focus(self):
+        self.check_undo_after_tab_close(address=False)
+
+    def test_undo_after_closing_a_tab_with_address_focus(self):
+        self.check_undo_after_tab_close(address=True)
+
     def web_page(self, browser):
         class View(QWidget):
             def setUrl(self, url):

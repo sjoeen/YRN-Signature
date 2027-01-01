@@ -110,9 +110,36 @@ class Panels:
             elif has_draft(kind(key),body):
                 yield key
 
+    def _layout_focus(self):
+        """Remember the control and its owner for this layout's Undo."""
+        original=self.focusWidget()
+        # Tab can move keyboard focus to another copy without changing current.
+        owner=page=None
+        if isinstance(original,QLineEdit):
+            owner=next((tile for tile in self.tiles.values() if tile.body.isAncestorOf(original)),None)
+            if owner is not None and original is getattr(owner.body,'address',None):
+                page=owner.body.stack.currentWidget()
+        key=owner.name if owner is not None else ''
+        name=original.accessibleName() if key else ''
+
+        def restore():
+            field=original
+            tile=self.tiles.get(key)
+            # Only a rebuilt tile needs a replacement editor. A surviving
+            # browser may have closed the original tab and opened another.
+            if name and tile is not None and tile is not owner:
+                matches=[w for w in tile.body.findChildren(QLineEdit)
+                         if w.accessibleName()==name and w.isVisible() and w.isEnabled()]
+                field=matches[0] if len(matches)==1 else None
+            elif page is not None and tile is owner and tile.body.stack.currentWidget() is not page:
+                field=None  # The shared address bar now belongs to a different tab.
+            # Never send typing to another draft when a control disappeared
+            # or a resize left it underneath a different floating widget.
+            if not self._restore_control(field):self.area.setFocus()
+        return restore
+
     def layouts(self,message=''):
-        prior_focus=self.focusWidget()
-        prior_field=prior_focus.accessibleName() if isinstance(prior_focus,QLineEdit) else ''
+        restore_focus=self._layout_focus()
         self.close_panel()
         self.timer.stop()
         self.status.hide()
@@ -135,7 +162,7 @@ class Panels:
             self.splits=copy.deepcopy(item.get('splits',{}))
             self.close_panel();self.reconcile()
             if self.free and self.current:self.tiles[self.current].raise_()
-            self.focus_current()
+            if current is None:self.focus_current()  # Undo restores focus after stacking.
         def use(item):
             previous=snapshot(self)
             previous['name']=getattr(self,'lastLayoutName','')
@@ -152,12 +179,7 @@ class Panels:
                 if self.free:
                     for key in stacking:
                         if key in self.board:self.tiles[key].raise_()
-                field=prior_focus
-                if field is not None and sip.isdeleted(field) and prior_field and current in self.tiles:
-                    field=next((w for w in self.tiles[current].body.findChildren(QLineEdit)
-                                if w.accessibleName()==prior_field and w.isVisible()),None)
-                # A resize while the layout was active can cover the old field.
-                if not self._restore_control(field):self.focus_current()
+                restore_focus()
                 self.toast('Previous layout restored')
             apply(item)
             self.layoutFeedback=LayoutFeedback(self,item['name']+' applied',undo)

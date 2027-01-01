@@ -205,6 +205,33 @@ class LayoutSessions(TestCase):
         QTest.keyClicks(app.focusWidget(), 'new task')
         self.assertEqual(restored.text(), 'new task')
 
+    def test_undo_reopens_the_copy_reached_by_tab(self):
+        desk = self.desk
+        desk.open('Today', True)
+        desk.duplicate('Today')
+        desk.set_free(False)
+        flush()
+        first = desk.tiles['Today'].body.input
+        second = desk.tiles['Today#2'].body.input
+        click(first)
+        QTest.keyClicks(first, 'Keep this')
+        for _ in range(100):
+            if second.hasFocus():
+                break
+            QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Tab)
+        self.assertIs(app.focusWidget(), second)
+        self.assertEqual(desk.current, 'Today')
+        QTest.keySequence(desk.windowHandle(), QKeySequence('Ctrl+Alt+L'))
+        flush()
+        click(next(c for c in desk.panel.cards if c.text() == 'Timer'))
+        self.assertTrue(sip.isdeleted(second))
+        click(desk.layoutFeedback.undo)
+        restored = desk.tiles['Today#2'].body.input
+        self.assertIs(app.focusWidget(), restored)
+        QTest.keyClicks(app.focusWidget(), 'New draft')
+        self.assertEqual(restored.text(), 'New draft')
+        self.assertEqual(first.text(), 'Keep this')
+
     def open_browser(self, available=True):
         self.api.set('Browser', {'browser': 'Built-in tabs'})
         self.enterContext(patch.object(browser_tabs, 'engine_available', return_value=available))
