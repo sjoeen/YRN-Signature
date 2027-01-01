@@ -100,6 +100,92 @@ with tempfile.TemporaryDirectory() as tmp:
     image_group = '[Greeter][Wallpaper][org.kde.image][General]'
     vendor = home/'vendor'/'kscreenlockerrc'
     vendor.parent.mkdir(exist_ok=True)
+
+    # A local path and a file URL can select the same wallpaper. Never adopt
+    # that selection as the original value when there is no backup to restore.
+    local_url = lock.IMAGE.as_uri().replace('file:///', 'file://localhost/') + '#day-night'
+    for value in (str(lock.IMAGE), local_url):
+        write('Image', value)
+        for mode in ('apply', 'restore'):
+            refused(lambda: run(mode))
+        assert lock.read('Image') == value and not lock.IMAGE.exists() and not lock.BACKUP.exists()
+        write('Image', None)
+
+    # A settings editor can save again after the restore check, even while
+    # files are being moved aside. Keep both original inodes until commit.
+    rename = Path.rename
+    for moment in ('sync', 'image', 'backup', 'edit', 'interrupt'):
+        run('apply')
+        originals = [(p, p.stat(), p.read_bytes()) for p in (lock.IMAGE, lock.BACKUP)]
+
+        def race_sync(path):
+            sync(path)
+            if moment == 'sync' and path == lock.CONFIG.parent:
+                write('Image', lock.TARGET['Image'])
+
+        def race_rename(path, dest):
+            result = rename(path, dest)
+            if path == lock.IMAGE:
+                if moment == 'image':
+                    vendor.write_text(image_group + '\nImage=' + str(lock.IMAGE) + '\n')
+                elif moment == 'edit':
+                    write('FillMode', '5')
+                elif moment == 'interrupt':
+                    raise KeyboardInterrupt
+            elif moment == 'backup' and path == lock.BACKUP:
+                vendor.write_text(image_group + '\nImage=' + local_url + '\n')
+            return result
+
+        with patch.object(lock, 'sync_directory', race_sync), patch.object(Path, 'rename', race_rename):
+            if moment == 'interrupt':
+                try:
+                    run('restore')
+                except KeyboardInterrupt:
+                    pass
+                else:
+                    raise AssertionError('Missed interruption during image removal')
+            else:
+                refused(lambda: run('restore'))
+        for path, original, data in originals:
+            assert os.path.samestat(path.stat(), original) and path.read_bytes() == data, moment
+        if moment == 'edit':
+            assert lock.read('FillMode') == '5'
+            write('FillMode', None)
+        elif moment != 'interrupt':
+            assert lock.referenced(), moment
+            vendor.unlink(missing_ok=True)
+        run('restore')
+        assert not lock.BACKUP.exists() and not lock.IMAGE.exists() and not lock.referenced()
+
+    # An interrupted commit must never leave a managed image without its
+    # backup. In particular a successful unlink can still raise on return.
+    unlink = Path.unlink
+    for target in (lock.IMAGE, lock.BACKUP):
+        for after in (False, True):
+            run('apply')
+            interrupted = []
+
+            def interrupt_unlink(path, *args, **kwargs):
+                if not interrupted and path.parent.parent == target.parent and path.name == target.name:
+                    interrupted.append(path)
+                    if after:
+                        unlink(path, *args, **kwargs)
+                    raise KeyboardInterrupt
+                return unlink(path, *args, **kwargs)
+
+            with patch.object(Path, 'unlink', interrupt_unlink):
+                try:
+                    run('restore')
+                except KeyboardInterrupt:
+                    pass
+                else:
+                    raise AssertionError('Missed interruption during commit')
+            assert not interrupted[0].parent.exists()
+            assert lock.IMAGE.exists() == (target == lock.IMAGE and not after)
+            assert lock.BACKUP.exists() == (target != lock.BACKUP or not after)
+            run('restore')
+            assert not lock.BACKUP.exists() and not lock.IMAGE.exists()
+
     run('apply')
     vendor.write_text(image_group+'\nImage='+lock.TARGET['Image']+'\n')
     refused(lambda: run('restore'))

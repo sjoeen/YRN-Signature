@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Install just the wallpaper for Plasma's native lock screen, or restore it."""
 import argparse
+from contextlib import ExitStack
 import fcntl
 import hashlib
 import json
@@ -9,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from urllib.parse import unquote_to_bytes, urlsplit
 import uuid
 
 HOME = Path.home()
@@ -106,33 +108,62 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def remove_managed(path, signature, expected):
-    """Check the displaced file itself, so a last-minute replacement survives."""
-    folder = Path(tempfile.mkdtemp(dir=path.parent))
-    staged = folder/path.name
+def finish_removal(path, staged):
+    """Put back a file if we failed before committing its deletion."""
     try:
-        path.rename(staged)
-        try:
-            if (not os.path.samestat(staged.lstat(), expected) or staged.is_symlink()
-                    or not staged.is_file() or digest(staged.read_bytes()) != signature):
-                raise RuntimeError(f'Changed during restoration. Keeping {path} and the backup.')
-        except BaseException:
+        if os.path.lexists(staged):
             # Never overwrite a second edit made while checking the first one.
             try:
                 os.link(staged, path, follow_symlinks=False)
             except OSError as exc:
                 raise RuntimeError(f'Could not put {path} back. Kept it at {staged}.') from exc
             staged.unlink()
-            raise
-        staged.unlink()
     finally:
-        if not staged.exists() and not staged.is_symlink():
-            folder.rmdir()
+        if not os.path.lexists(staged):
+            staged.parent.rmdir()
         sync_directory(path.parent)
 
 
+def remove_managed(*files, confirm=None):
+    moved = []
+    with ExitStack() as stack:
+        for path, signature, expected in files:
+            staged = Path(tempfile.mkdtemp(dir=path.parent))/path.name
+            stack.callback(finish_removal, path, staged)
+            path.rename(staged)
+            sync_directory(path.parent)
+            info = staged.lstat()
+            if (not os.path.samestat(info, expected)
+                    or staged.is_symlink() or not staged.is_file() or digest(staged.read_bytes()) != signature):
+                raise RuntimeError(f'Changed during restoration. Keeping {path} and the backup.')
+            moved.append((path, staged, info))
+        if confirm:
+            confirm()
+        for path, staged, info in moved:
+            current = staged.lstat()
+            if (os.path.lexists(path) or not os.path.samestat(info, current)
+                    or info.st_ctime_ns != current.st_ctime_ns):
+                raise RuntimeError(f'Changed during restoration. Keeping {path} and the backup.')
+        # Commit in the caller's order. A failure deleting the image must
+        # leave its backup available, even if the unlink already took effect.
+        for _, staged, _ in moved:
+            staged.unlink()
+
+
+def selects_image(value):
+    """Plasma can store a local path or a file URL, optionally with a fragment."""
+    if not value:
+        return False
+    if value.lower().startswith('file:'):
+        url = urlsplit(value)
+        if url.netloc.casefold() not in ('', 'localhost'):
+            return False
+        value = os.fsdecode(unquote_to_bytes(url.path))
+    return os.path.isabs(value) and Path(value).resolve() == IMAGE.resolve()
+
+
 def referenced():
-    return read('Image') == TARGET['Image'] or read('Image', effective=True) == TARGET['Image']
+    return selects_image(read('Image')) or selects_image(read('Image', effective=True))
 
 
 def original(data):
@@ -172,11 +203,17 @@ def restore():
     for key in reversed(TARGET):
         if read(key) == TARGET[key] and old[key] != TARGET[key]:
             write(key, old[key])
-    if any(read(k) != v for k, v in old.items()):
-        raise RuntimeError('Incomplete restoration. Backup kept.')
-    if referenced():
-        raise RuntimeError('The wallpaper is still selected. Keeping the image and backup.')
-    if BACKUP.read_bytes() != backup or (not image_stat and IMAGE.exists()):
+    def confirm_restored():
+        check_config()
+        if any(read(k) != v for k, v in old.items()):
+            raise RuntimeError('Incomplete restoration. Backup kept.')
+        if referenced():
+            raise RuntimeError('The wallpaper is still selected. Keeping the image and backup.')
+        if not image_stat and os.path.lexists(IMAGE):
+            raise RuntimeError('Image appeared during restoration. Keeping the image and backup.')
+
+    confirm_restored()
+    if BACKUP.read_bytes() != backup:
         raise RuntimeError('Lock screen files changed during restoration. Keeping the backup.')
     # Persist the restored settings before removing the image, then the backup.
     if CONFIG.exists():
@@ -184,9 +221,12 @@ def restore():
             os.fsync(f.fileno())
     if CONFIG.parent.exists():
         sync_directory(CONFIG.parent)
-    if image_stat:
-        remove_managed(IMAGE, signature, image_stat)
-    remove_managed(BACKUP, digest(backup), backup_stat)
+    # A settings editor can select the image again during fsync or either
+    # rename. Verify local and inherited settings again while both moves can
+    # still be reversed, before deleting either file.
+    files = [(IMAGE, signature, image_stat)] if image_stat else []
+    files.append((BACKUP, digest(backup), backup_stat))
+    remove_managed(*files, confirm=confirm_restored)
 
 
 def apply():
@@ -203,7 +243,7 @@ def apply():
     ensure_directory(IMAGE.parent)
     ensure_directory(CONFIG.parent)
     old = {k: read(k) for k in TARGET}
-    if old['Image'] == TARGET['Image'] or read('Image', effective=True) == TARGET['Image']:
+    if selects_image(old['Image']) or selects_image(read('Image', effective=True)):
         raise RuntimeError('This image is already referenced without a backup.')
     record = {'values': old, 'digest': digest(data), 'image': TARGET['Image'], 'config': str(CONFIG)}
     backup = json.dumps(record).encode()
@@ -214,7 +254,7 @@ def apply():
     except BaseException as exc:
         # If publication succeeded but the sync failed, restore still needs the record.
         if isinstance(exc, FileExistsError) or not IMAGE.exists():
-            remove_managed(BACKUP, digest(backup), backup_stat)
+            remove_managed((BACKUP, digest(backup), backup_stat))
         raise
     try:
         for key, value in TARGET.items():
