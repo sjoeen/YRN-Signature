@@ -106,6 +106,7 @@ class SessionDrafts(TestCase):
             def setUrl(self, url):
                 self.url = Mock(return_value=url)
                 self.page = Mock()
+                self.settings = Mock()
                 self.history = Mock()
                 self.history().canGoBack.return_value = self.history().canGoForward.return_value = False
                 self.reload, self.back, self.forward = Mock(), Mock(), Mock()
@@ -178,6 +179,79 @@ class SessionDrafts(TestCase):
         browser.video.finish()
         self.assertIs(browser.stack.currentWidget(), page)
         self.assertEqual(browser.address.text(), 'keep this')
+
+    def test_sidebar_player_preview_restores_focus_and_escape(self):
+        browser = self.browser()
+        browser.new_tab()
+        page = self.web_page(browser)
+        page.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        button = next(b for b in self.desk.buttons if b.name == 'Browser')
+        for mode in ('Fill widget', 'Fill display'):
+            with self.subTest(mode=mode):
+                self.api.set('Browser', dict(self.api.get('Browser'), videoFullscreen=mode))
+                page.setFocus()
+                request = Mock()
+                request.toggleOn.return_value = True
+                request.origin.return_value = page.url()
+                browser.fullscreen(page, request)
+                flush()
+                player = browser.video
+                if not player.in_widget:
+                    player.showMinimized()
+                    self.desk.activateWindow()
+                    flush()
+                click(button)
+                card = self.desk.shelf.cards[-1]
+                self.assertIs(card.item.page, page)
+                click(card)
+                self.assertIs(browser.video, player)
+                self.assertFalse(player.isMinimized())
+                self.assertIs(app.focusWidget(), page)
+                QTest.keyClick(app.focusWidget(), Qt.Key.Key_Escape)
+                flush()
+                self.assertIsNone(browser.video)
+                self.assertIs(browser.stack.currentWidget(), page)
+                self.assertEqual(browser.tabs.currentIndex(), 1)
+
+    def test_sidebar_player_preview_survives_fullscreen_exit(self):
+        browser = self.browser()
+        browser.new_tab()
+        page = self.web_page(browser)
+        page.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        request = Mock()
+        request.toggleOn.return_value = True
+        request.origin.return_value = page.url()
+        browser.fullscreen(page, request)
+        flush()
+        click(next(b for b in self.desk.buttons if b.name == 'Browser'))
+        preview = self.desk.shelf.cards[-1]
+        browser.video.finish(False)
+        flush()
+        click(preview)
+        self.assertIsNone(browser.video)
+        self.assertIs(browser.stack.currentWidget(), page)
+        self.assertIs(app.focusWidget(), page)
+
+    def test_sidebar_switch_after_minimizing_display_video_blocks_background_fullscreen(self):
+        browser = self.browser()
+        self.api.set('Browser', dict(self.api.get('Browser'), videoFullscreen='Fill display'))
+        browser.new_tab()
+        page = self.web_page(browser)
+        request = Mock()
+        request.toggleOn.return_value = True
+        request.origin.return_value = page.url()
+        browser.fullscreen(page, request)
+        flush()
+        browser.video.showMinimized()
+        self.desk.activateWindow()
+        flush()
+        page.settings.reset_mock()
+        click(next(b for b in self.desk.buttons if b.name == 'Browser'))
+        click(self.desk.shelf.cards[0])
+        self.assertIsNone(browser.video)
+        self.assertFalse(page.isVisible())
+        page.settings().setAttribute.assert_called_with(
+            browser.web.QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, False)
 
     def test_navigation_retires_only_the_current_address_edit(self):
         browser = self.browser()

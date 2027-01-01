@@ -306,6 +306,7 @@ class Startup(TestCase):
         app.processEvents()
         view=tabs.stack.currentWidget()
         view.page=Mock()
+        view.settings=Mock()
         view.history=Mock()
         view.history().canGoBack.return_value=False
         view.history().canGoForward.return_value=False

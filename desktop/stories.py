@@ -42,6 +42,8 @@ def stories(host,name):
                 thumb=body.tabs.tabIcon(i)
                 page=body.stack.widget(i)
                 if page is None:continue
+                video=getattr(body,'video',None)
+                if video and page is video.slot:page=video.view
                 items.append(Story(prefix+(body.tabs.tabText(i).replace('&&','&') or 'New tab'),'Horizon',
                                    icon if thumb.isNull() else thumb,key==current and i==body.tabs.currentIndex(),key=key,page=page))
         else:
@@ -56,7 +58,10 @@ def present(host,item):
     body=host.tiles[item.key].body
     if body is not item.page:
         if not hasattr(body,'stack'):return
-        i=body.stack.indexOf(item.page)
+        # The WebEngine view temporarily lives outside its tab during playback.
+        # Resolve its current position even if fullscreen changed with the shelf open.
+        video=getattr(body,'video',None)
+        i=body.stack.indexOf(video.slot if video and item.page is video.view else item.page)
         if i<0 or not host.resume_parked(item.key):return
         body.tabs.setCurrentIndex(i)
     host.switch_to(item.key)

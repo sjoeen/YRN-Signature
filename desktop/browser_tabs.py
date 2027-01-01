@@ -178,6 +178,10 @@ class VideoWindow(QWidget):
                 view.show()
                 tabs.update_bar(view,preserve_draft=True)
                 if reclaim and tabs.isVisible():view.setFocus()
+            # A minimized player was already invisible before switching tabs.
+            # In that case there is no second visibleChanged(False) on return.
+            if not view.isVisible():
+                view.settings().setAttribute(tabs.web.QWebEngineSettings.WebAttribute.FullScreenSupportEnabled,False)
         self.hide()
         self.deleteLater()
 
@@ -351,6 +355,15 @@ class Tabs(QWidget):
         if host is not None:
             for button in getattr(host,'buttons',()):
                 if button.name=='Browser':button.update()
+
+    def focus_browser(self):
+        video=self.video
+        if not video or video.exiting:return False
+        if not video.in_widget:
+            if video.isMinimized():video.showFullScreen()
+            video.activateWindow()
+        video.view.setFocus()
+        return True
 
     def new_tab(self):
         if self.video:self.video.finish()
