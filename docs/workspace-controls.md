@@ -29,7 +29,9 @@ The notification frame uses a local Plasma dialog asset. Notification actions an
 
 The Spotify widget prefers a saved manual value, then track metadata. If neither is available, the visible widget can estimate tempo from 12 seconds of audio from the Spotify Flatpak. It requires one active identified playback stream, uses a specific PipeWire serial and disables fallback and reconnection. It stores no audio files. Pausing, hiding the widget or changing tracks cancels the job. Duplicate tiles share work. Estimates are held in memory.
 
-The badge displays **≈** for estimates. Rhythmically ambiguous music may appear at half or double speed. Click the badge or **This laptop** to enter a BPM value or tap at least four times. **Reset** returns to automatic selection. Switch off **Estimate BPM** under Spotify widget settings to disable analysis. The animation advances one turn per 64 beats when tempo is available. Audio playback speed and equalization stay unchanged.
+The badge displays **≈** for estimates. Rhythmically ambiguous music may appear at half or double speed. Click the badge or **This laptop** to enter a BPM value or tap at least four times. **Reset** returns to automatic selection. Switch off **Estimate BPM** under Spotify widget settings to disable analysis.
+
+The can spins once every 8 beats and the record turns once every 64 beats. At 120 BPM a turn takes 4 seconds for the can and 32 seconds for the record. While the tempo is unknown both rotate once every 32 seconds. Pausing playback, hiding the widget or enabling reduced motion stops the spin. Audio playback speed and equalization stay unchanged.
 
 ## Client coverage
 

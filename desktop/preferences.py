@@ -613,7 +613,7 @@ class Preferences(QWidget):
                'Browser':'website links shortcuts search engine default browser brave google duckduckgo suggestions horizon clock history',
                'GitHub':'workbench repository github folder private editor projects',
                'J.A.R.V.I.S':'jarvis chat voice assistant codex claude microphone',
-               'Spotify':'music tempo vinyl record snow',
+               'Spotify':'music tempo bpm vinyl record can snow',
                'Performance':'battery resources apps monitor power',
                'Notes':'pinboard notes font typeface',
                'Today':'desktop clock agenda week schedule tasks events',
@@ -845,7 +845,7 @@ class Preferences(QWidget):
             self.toggle('Snow','snow',True)
             self.toggle('Animation effects','motion',True,'Controls movement throughout the workspace.')
             self.toggle('Estimate BPM','media.autoTempo',True,'Use 12 seconds of Spotify output in memory while the widget is visible. No microphone or saved audio.')
-            self.card('Record speed','Open This laptop in the Spotify widget to tap the beat or enter BPM. Reset returns to the song tempo.')
+            self.card('Spin speed','The can turns every 8 beats and the record every 64. Tap the BPM badge to set the tempo or reset it to the song tempo.')
         elif n=='J.A.R.V.I.S':
             self.choice('Chat assistant',['Codex','Claude Code'],api.get('assistant','Codex'),lambda v:api.set('assistant',v))
             self.toggle('Animation effects','motion',True,'Controls movement throughout the workspace.')

@@ -118,6 +118,53 @@ class SpotifyTests(unittest.TestCase):
                 self.assertAlmostEqual(self.advance_second(), 360 * bpm / 3840)
                 self.assertEqual(self.widget.wave.value(), 1050)  # 21 of 200 seconds
 
+    def test_can_and_vinyl_have_independent_turns(self):
+        w = self.widget
+        self.assertFalse(w.can.isNull())
+        for bpm in (30, 60, 120, 123.5, 180, 300):
+            with self.subTest(bpm=bpm):
+                w.set_data(track(bpm=bpm))
+                self.assertAlmostEqual(w.can_lap, 480 / bpm)
+                self.assertIn(f'Can {480 / bpm:.1f} s', w.tempo)
+                start = w.can_phase
+                self.assertAlmostEqual(self.advance_second(), 360 * bpm / 3840)
+                self.assertAlmostEqual((w.can_phase - start) % 360, 360 * bpm / 480)
+                # Observe the actual paint transform so an accidental second
+                # rotation inherited from the record cannot go unnoticed.
+                angles = []
+                def observe(p, rect, pixmap):
+                    if pixmap is w.can:
+                        transform = p.worldTransform()
+                        angles.append(math.degrees(math.atan2(transform.m12(), transform.m11())))
+                with patch.object(self.media, 'image', observe):
+                    w.grab()
+                self.assertEqual(len(angles), 1)
+                self.assertAlmostEqual(angles[0] % 360, (13 + w.can_phase) % 360)
+
+    def test_can_keeps_its_angle_on_tempo_changes_and_stops_when_hidden(self):
+        w = self.widget
+        w.set_data(track(bpm=60))
+        self.now += .25
+        self.api.set('media.tempo', {w.titlekey: 120})
+        self.assertAlmostEqual(w.can_phase, 11.25)
+        self.now += .25
+        w.tick()
+        self.assertAlmostEqual(w.can_phase, 33.75)
+        w.set_data(track(track_id='/other', bpm=None))
+        self.assertAlmostEqual(w.can_phase, 33.75)
+        self.assertEqual(w.can_lap, 32)
+        self.advance_second()
+        self.assertAlmostEqual(w.can_phase, 45)
+        w.hide()
+        self.now += 90
+        w.set_data(track(bpm=180))
+        self.assertAlmostEqual(w.can_phase, 45)
+        w.show()
+        w.set_data(track(bpm=60))
+        self.assertEqual(w.bpm, 120)  # Original track's manual override.
+        self.advance_second()
+        self.assertAlmostEqual(w.can_phase, 135)
+
     def test_invalid_tempo_never_reuses_previous_song(self):
         for bpm in (None, 0, -1, True, 9999, math.nan, math.inf, "bad", [], {}):
             with self.subTest(bpm=bpm):
@@ -131,13 +178,16 @@ class SpotifyTests(unittest.TestCase):
     def test_pause_and_reduced_motion(self):
         self.widget.set_data(track(playing=False))
         self.assertEqual(self.advance_second(), 0)
+        self.assertEqual(self.widget.can_phase, 0)
         self.assertEqual(self.widget.wave.value(), 1000)
         self.api.set("motion", "Reduced")
         self.widget.set_data(track())
         self.assertEqual(self.advance_second(), 0)
+        self.assertEqual(self.widget.can_phase, 0)
         self.assertEqual(self.widget.wave.value(), 1050)
         self.api.set("motion", True)
         self.assertGreater(self.advance_second(), 0)
+        self.assertGreater(self.widget.can_phase, 0)
 
     def test_position_bounds_and_missing_fields(self):
         for seconds, expected in ((-20, 0), (55, 2750), (208, 10000)):
@@ -158,6 +208,7 @@ class SpotifyTests(unittest.TestCase):
         w.set_data(track(position=27))
         self.assertEqual(w.bpm, 147)
         self.assertAlmostEqual(w.lap, 3840 / 147)
+        self.assertAlmostEqual(w.can_lap, 480 / 147)
         # A different recording can have the same visible metadata.
         w.set_data(track(track_id="/track/two", bpm=88))
         self.assertIsNone(w.override)
@@ -181,6 +232,7 @@ class SpotifyTests(unittest.TestCase):
         self.assertEqual(w.bpm, 120)
         self.assertEqual(w.override, 120)
         self.assertAlmostEqual(w.lap, 32)
+        self.assertAlmostEqual(w.can_lap, 4)
         self.button(dialog, "Reset").click()
         self.assertIsNone(w.bpm)
         self.assertFalse(w.taps)

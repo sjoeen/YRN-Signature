@@ -178,7 +178,7 @@ class NextLogin(unittest.TestCase):
         (self.source/'assets/workspace-128.png').write_bytes(b'old preview')
         self.check_missing_files(('assets/workspace.png','assets/Apps.svg','assets/search.svg',
                                   'assets/back.svg','assets/more.svg','assets/minimize.svg',
-                                  'assets/Sample.svg','assets/media-reactor.png','browser_horizon.svg',
+                                  'assets/Sample.svg','assets/media-reactor.png','assets/media-can.png','browser_horizon.svg',
                                   'konsole/YRNGlass.profile','konsole/YRNGlass.colorscheme'))
         self.assertFalse(self.archive.exists())
 

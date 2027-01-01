@@ -423,8 +423,8 @@ class Spotify(QWidget):
     def __init__(self,api):
         super().__init__()
         self.api=api
-        self.record=QPixmap(api.asset('media-can.png'))
-        self.phase=self.beat=self.elapsed=0
+        self.can=QPixmap(api.asset('media-can.png'))
+        self.phase=self.can_phase=self.beat=self.elapsed=0
         self.data={}
         self.error=''
         self.serial=self.pending=self.length=0
@@ -545,13 +545,20 @@ class Spotify(QWidget):
                                and not self.wave.drag and not self.pending)
         estimate,self.analyzing=self.probe.read(self.trackkey if eligible else None,
                                                 self.can_estimate,retry=retry and self.can_estimate)
-        self.bpm=self.override or metadata or valid_bpm(estimate)
-        # A full turn spans 64 beats. Keep the neutral animation while BPM is unknown.
-        self.lap=3840/(self.bpm or 120)
+        bpm=self.override or metadata or valid_bpm(estimate)
+        # Finish the old tempo's fractional frame before changing the rate.
+        if self.clock.isActive() and bpm!=self.bpm:
+            self.advance_motion(time.monotonic())
+        self.bpm=bpm
+        # Vinyl turns once per 64 beats, the can once per two bars of 4/4.
+        # Without a tempo, keep the original gentle 32-second spin for both.
+        self.lap=60*64/(self.bpm or 120)
+        self.can_lap=60*8/self.bpm if self.bpm else self.lap
         if self.bpm:
             source='Manual' if self.override else 'Track' if metadata else 'Estimated'
             badge=('≈' if source=='Estimated' else '')+f'{round(self.bpm)} BPM'
-            self.tempo=f'{source} · {badge} · {self.lap:.1f} s per turn'
+            self.tempo=(f'{source} · {badge}\n'
+                        f'Can {self.can_lap:.1f} s per turn · Record {self.lap:.1f} s per turn')
         elif self.analyzing:
             badge='BPM…'
             self.tempo='Estimating BPM from 12 seconds of Spotify audio…'
@@ -565,14 +572,18 @@ class Spotify(QWidget):
         if self.panel and self.panel.isVisible():self.panel.refresh()
         self.update()
 
-    def tick(self):
-        now=time.monotonic()
-        if self.playing() and self.animate:
+    def advance_motion(self,now):
+        if self.playing() and self.animate and self.isVisible():
             dt=now-self.last
             self.elapsed+=dt
             self.phase=(self.phase+dt*360/self.lap)%360
+            self.can_phase=(self.can_phase+dt*360/self.can_lap)%360
             self.beat=self.phase*64/360%1
         self.last=now
+
+    def tick(self):
+        now=time.monotonic()
+        self.advance_motion(now)
         if not self.wave.drag:
             pos=(self.data.get('position') or 0)+(now-self.when if self.playing() else 0)
             self.wave.setValue(round(min(self.length,max(0,pos))*10000/self.length) if self.length else 0)
@@ -674,6 +685,7 @@ class Spotify(QWidget):
         p.setPen(NO)
         p.setBrush(gradient(QRadialGradient(0,r*.09,r*1.24),(.55,'#ce0d0828'),(1,CLEAR)))
         p.drawEllipse(QPointF(0,r*.09),r*1.24,r*1.24)
+        p.save()
         p.rotate(self.phase)
         p.setBrush(gradient(QConicalGradient(0,0,17),(0,'#100b1f'),(.22,'#1c142e'),(.30,'#76618b'),(.4,'#1c102f'),(.72,'#0d0915'),(.8,'#574966'),(.9,'#211830'),(1,'#100b1f')))
         p.setPen(QColor('#8a73a5'))
@@ -685,8 +697,9 @@ class Spotify(QWidget):
         p.setPen(QPen(QColor('#130c24'),r*.046))
         p.setBrush(gradient(QRadialGradient(0,0,r*.55),(0,'#d6b6ff'),(1,'#8652b7')))
         p.drawEllipse(QPointF(),r*.54,r*.54)
-        p.rotate(13)
-        image(p,QRectF(-r*.448,-r*1.12,r*.896,r*2.24),self.record)
+        p.restore()
+        p.rotate(13+self.can_phase)
+        image(p,QRectF(-r*.448,-r*1.12,r*.896,r*2.24),self.can)
         p.restore()
         tr=self.track
         title=self.data.get('title') or 'Spotify'

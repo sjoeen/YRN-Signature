@@ -14,7 +14,7 @@ entries=[(home/'.config/autostart/ion-workspace.desktop',Path('/etc/xdg/autostar
 # Originals used by the desktop, Apps grid, window headers and Horizon. The
 # smaller workspace icon is generated from the original later in build().
 startup_assets=(
-    'assets/workspace.png','browser_horizon.svg',
+    'assets/workspace.png','assets/media-can.png','browser_horizon.svg',
     'konsole/YRNGlass.profile','konsole/YRNGlass.colorscheme',
     *('assets/'+name+'.svg' for name in (
         'Apps','search','back','more','tile','desk','switcher','alerts','Network & internet',
