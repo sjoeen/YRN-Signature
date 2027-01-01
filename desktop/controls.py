@@ -359,7 +359,9 @@ class ControlCenter(QWidget):
         self.data={}
         self.host.indicator.refresh()
         old=getattr(self,'return_focus',None)
-        if (not QApplication.focusWidget() or QApplication.focusWidget() is old or self.isAncestorOf(QApplication.focusWidget())) and old is not None and not sip.isdeleted(old) and old.isVisible():old.setFocus()
+        focused=QApplication.focusWidget()
+        if (focused is None or focused is old or self.isAncestorOf(focused)) and old is not None and not sip.isdeleted(old) and old.isVisible():
+            old.setFocus()
         self.return_focus=None
 
     def closeEvent(self,event):

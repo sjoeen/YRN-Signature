@@ -513,17 +513,41 @@ with tempfile.TemporaryDirectory() as home:
         assert desk.board == ['Terminal', 'Today'] and not desk.minimized
 
     # Tab changes keyboard focus without selecting the tile with the pointer.
-    desk.switch_to('Today')
+    # The empty command list still owns focus despite having no results.
+    terminal.body.show_commands()
+    terminal.body.search.setText('zzz_no_matches')
+    rows = terminal.body.rows
     flush()
-    for _ in range(100):
-        if duplicate.hasFocus():
-            break
-        QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Tab)
-    assert duplicate.hasFocus()
-    QTest.keySequence(duplicate, QKeySequence('Ctrl+Alt+D'))
+    assert rows.isVisible() and rows.count() == 0
+    for target in (duplicate, rows):
+        desk.switch_to('Today')
+        flush()
+        for _ in range(100):
+            if target.hasFocus():
+                break
+            QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Tab)
+        assert target.hasFocus() and desk.current == 'Today'
+        QTest.keySequence(desk.windowHandle(), QKeySequence('Ctrl+Alt+D'))
+        flush()
+        assert desk.board == ['Terminal', 'Today', 'Terminal#2']
+        assert app.focusWidget() is desk.tiles['Terminal#2'].body.search
+        desk.remove('Terminal#2')
+        flush()
+
+    # Controls leaves the other tile interactive. Dismissing it must respect
+    # a new focus choice outside the panel, including an empty results list.
+    desk.swap('Terminal', 'Today')
     flush()
-    assert desk.board == ['Terminal', 'Today', 'Terminal#2']
-    assert app.focusWidget() is desk.tiles['Terminal#2'].body.search
+    click(desk.tiles['Today'].body.input)
+    QTest.keySequence(desk.windowHandle(), QKeySequence('Ctrl+Alt+C'))
+    flush()
+    point = rows.viewport().mapTo(desk, rows.viewport().rect().center())
+    QTest.mouseClick(desk.windowHandle(), Qt.MouseButton.LeftButton, pos=point)
+    flush()
+    assert desk.center.isVisible() and rows.hasFocus()
+    QTest.keySequence(desk.windowHandle(), QKeySequence('Ctrl+Alt+C'))
+    flush()
+    assert not desk.center.isVisible() and rows.hasFocus()
     desk.dismiss_all()
     flush()
     print('PASS middle-click on header buttons preserves the session and duplication follows keyboard focus')

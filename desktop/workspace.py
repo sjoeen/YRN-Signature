@@ -415,7 +415,7 @@ class Workspace:
         def duplicate_focused():
             focused=QApplication.focusWidget()
             target=self.current or (self.board[-1] if self.board else '')
-            if focused:
+            if focused is not None:
                 target=next((name for name,tile in self.tiles.items()
                              if focused is tile or tile.isAncestorOf(focused)),target)
             self.duplicate(self.full or target)
