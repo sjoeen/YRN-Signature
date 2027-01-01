@@ -12,6 +12,7 @@ from desktop import Desktop
 from today import CAL, TASKS
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, Qt
+from PyQt6.QtGui import QKeySequence
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QToolButton, QWidget
 
@@ -179,6 +180,84 @@ class SessionDrafts(TestCase):
         browser.video.finish()
         self.assertIs(browser.stack.currentWidget(), page)
         self.assertEqual(browser.address.text(), 'keep this')
+
+    def start_player(self, browser, page, mode):
+        self.api.set('Browser', dict(self.api.get('Browser'), videoFullscreen=mode))
+        browser.tabs.setCurrentIndex(browser.stack.indexOf(page))
+        page.setFocus()
+        request = Mock()
+        request.toggleOn.return_value = True
+        request.origin.return_value = page.url()
+        browser.fullscreen(page, request)
+        flush()
+        request.accept.assert_called_once()
+        self.assertTrue(page.hasFocus())
+        return browser.video
+
+    def test_fullscreen_tab_shortcuts_keep_the_destination_focused(self):
+        browser = self.browser()
+        home = browser.stack.currentWidget()
+        home.q.setText('unfinished search')
+        browser.focus_url()
+        QTest.keyClicks(browser.address, 'first draft')
+        browser.address.setSelection(7, -4)
+        browser.new_tab()
+        page = self.web_page(browser)
+        page.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        browser.new_tab()
+        with patch.object(browser, 'web_view', side_effect=type(page)):
+            browser.navigate('other.example.org')
+        other = browser.stack.currentWidget()
+        other.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        browser.tabs.setCurrentIndex(1)
+        browser.focus_url()
+        QTest.keyClicks(browser.address, 'second draft')
+        for mode in ('Fill widget', 'Fill display'):
+            for keys, reverse, target in [('Ctrl+Tab', 'Ctrl+Shift+Tab', other),
+                                          ('Ctrl+Shift+Tab', 'Ctrl+Tab', home.q)]:
+                with self.subTest(mode=mode, keys=keys):
+                    player = self.start_player(browser, page, mode)
+                    # Send via the top level. Targeting a child directly would
+                    # mask focus falling through to the workspace sidebar.
+                    QTest.keySequence(player.window().windowHandle(), QKeySequence(keys))
+                    flush()
+                    if browser.video:
+                        browser.video.finish()
+                        self.fail('The player ignored the tab shortcut')
+                    self.assertIs(app.focusWidget(), target)
+                    if target is home.q:
+                        self.assertEqual(home.q.text(), 'unfinished search')
+                        self.assertEqual(browser.address.text(), 'first draft')
+                        self.assertEqual(browser.address.cursorPosition(), 3)
+                    QTest.keySequence(self.desk.windowHandle(), QKeySequence(reverse))
+                    flush()
+                    self.assertIs(browser.stack.currentWidget(), page)
+                    self.assertIs(app.focusWidget(), page)
+                    self.assertEqual(browser.address.text(), 'second draft')
+            player = self.start_player(browser, page, mode)
+            QTest.keyClick(player.window().windowHandle(), Qt.Key.Key_Escape)
+            flush()
+            self.assertIsNone(browser.video)
+            self.assertIs(app.focusWidget(), page)
+
+    def test_site_exiting_fullscreen_leaves_another_editor_focused(self):
+        browser = self.browser()
+        page = self.web_page(browser)
+        page.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.desk.open('Today', True)
+        field = self.desk.tiles['Today'].body.input
+        for mode in ('Fill widget', 'Fill display'):
+            with self.subTest(mode=mode):
+                player = self.start_player(browser, page, mode)
+                if not player.in_widget:
+                    player.showMinimized()
+                    self.desk.activateWindow()
+                    flush()
+                click(field)
+                self.assertIs(app.focusWidget(), field)
+                player.finish(False)
+                flush()
+                self.assertIs(app.focusWidget(), field)
 
     def test_sidebar_player_preview_restores_focus_and_escape(self):
         browser = self.browser()

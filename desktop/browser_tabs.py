@@ -140,10 +140,21 @@ class VideoWindow(QWidget):
 
     def eventFilter(self,obj,event):
         if (not self.exiting and event.type() in (QEvent.Type.ShortcutOverride,QEvent.Type.KeyPress)
-                and isinstance(obj,QWidget) and (obj is self or self.isAncestorOf(obj))
-                and event.key()==Qt.Key.Key_Escape):
+                and isinstance(obj,QWidget) and (obj is self or self.isAncestorOf(obj))):
+            # A monitor-filling player is a separate window, outside the tab
+            # strip's shortcut context. Handle the same keys in both modes.
+            key,mods=event.key(),event.modifiers()
+            if key==Qt.Key.Key_Escape:step=0
+            elif (key in (Qt.Key.Key_Tab,Qt.Key.Key_Backtab) and
+                  mods in (MOD.ControlModifier,MOD.ControlModifier|MOD.ShiftModifier)):
+                step=-1 if key==Qt.Key.Key_Backtab or mods & MOD.ShiftModifier else 1
+            else:return False
             event.accept()
-            if event.type()==QEvent.Type.KeyPress:self.finish()
+            if event.type()==QEvent.Type.KeyPress:
+                resume=not self.in_widget and self.isActiveWindow() and not self.isMinimized()
+                if step:self.tabs.cycle(step)
+                else:self.finish()
+                if resume and self.exiting and self.tabs.isVisible():self.tabs.window().activateWindow()
             return True
         return False
 
@@ -158,7 +169,7 @@ class VideoWindow(QWidget):
         self.timeout.stop()
         tabs,view=self.tabs,self.view
         focus=QApplication.focusWidget()
-        reclaim=not self.in_widget or (focus is not None and self.isAncestorOf(focus))
+        reclaim=focus is self or (focus is not None and self.isAncestorOf(focus))
         tabs.video=None
         if self.in_widget:
             tabs.setFocusProxy(self.old_proxy)
@@ -174,10 +185,14 @@ class VideoWindow(QWidget):
                 stack.insertWidget(index,view)
                 stack.setCurrentIndex(tabs.tabs.currentIndex())
             self.slot.deleteLater()
-            if stack.currentWidget()==view:
+            current=stack.currentWidget()
+            if current==view:
                 view.show()
                 tabs.update_bar(view,preserve_draft=True)
-                if reclaim and tabs.isVisible():view.setFocus()
+            # Reparenting the player can send focus to a sidebar button.
+            # Keep it in the newly selected tab only if it belonged to us.
+            if reclaim and current is not None and tabs.isVisible():
+                (current.q if isinstance(current,Horizon) else current).setFocus()
             # A minimized player was already invisible before switching tabs.
             # In that case there is no second visibleChanged(False) on return.
             if not view.isVisible():
