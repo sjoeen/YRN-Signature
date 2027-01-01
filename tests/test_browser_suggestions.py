@@ -15,7 +15,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QPoint, QRect, Qt, QUrl
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QComboBox, QPushButton, QWidget
+from PyQt6.QtWidgets import QApplication, QComboBox, QDialog, QLineEdit, QPushButton, QWidget
 from common import Api, STYLE, backend
 from personal import ENGINES
 from preferences import Preferences, Switch
@@ -198,6 +198,115 @@ class BrowserSuggestions(TestCase):
                 QTest.keyClick(workspace.windowHandle(), Key.Key_Escape)
                 self.assertIsNone(workspace.panel)
                 self.assertEqual(workspace.full, 'Browser')
+
+    def test_page_closing_under_apps_or_settings_keeps_typing_in_search(self):
+        from desktop import Desktop
+
+        self.api.data['board'] = ['Today', 'Browser']
+        workspace = self.show(Desktop(self.api))
+        win = workspace.windowHandle()
+        draft = workspace.tiles['Today'].body.input
+        draft.setText('Plan trip')
+        tabs = workspace.tiles['Browser'].body
+        for panel in ('Apps', 'Settings'):
+            for last in (False, True):
+                with self.subTest(panel=panel, last=last):
+                    if not last:
+                        self.edit(tabs.address, 'keep this')
+                        tabs.new_tab()
+                    tabs.navigate(GUIDE)
+                    if panel == 'Apps':
+                        draft.setFocus()
+                        QTest.keySequence(win, QKeySequence('Ctrl+K'))
+                    else:
+                        self.edit(tabs.address, 'closing tab')
+                        workspace.settings('Browser')
+                    app.processEvents()
+                    query = app.focusWidget()
+                    self.assertTrue(workspace.panel.isAncestorOf(query))
+                    QTest.keyClick(win, Key.Key_K)
+                    # A web page requests its own close while the panel is up.
+                    tabs.close_tab(tabs.tabs.currentIndex())
+                    app.processEvents()
+                    QTest.keyClick(win, Key.Key_X)
+                    self.assertTrue(query.hasFocus())
+                    self.assertEqual(query.text(), 'kx')
+                    self.assertEqual(tabs.tabs.count(), 1)
+                    workspace.close_panel()
+                    # The shared address bar now belongs to a different tab.
+                    self.assertIs(app.focusWidget(), draft if panel == 'Apps' else workspace.area)
+                    self.assertEqual(draft.text(), 'Plan trip')
+                    self.assertEqual(tabs.address.text(), '' if last else 'keep this')
+
+    def test_page_close_while_another_window_or_dialog_has_focus(self):
+        workspace = self.maximized_workspace()
+        tabs = workspace.tiles['Browser'].body
+        self.edit(tabs.address, 'keep this')
+        for other in (QWidget(), QDialog(workspace)):
+            with self.subTest(window=type(other).__name__):
+                tabs.new_tab()
+                tabs.navigate(GUIDE)
+                self.assertTrue(tabs.stack.currentWidget().hasFocus())
+                if isinstance(other, QDialog):
+                    other.setWindowModality(Qt.WindowModality.WindowModal)
+                field = QLineEdit(other)
+                self.show(other)
+                field.setFocus()
+                tabs.close_tab(1)
+                QTest.keyClick(other.windowHandle(), Key.Key_X)
+                self.assertEqual(field.text(), 'x')
+                other.close()
+                workspace.activateWindow()
+                app.processEvents()
+                self.assertTrue(tabs.hasFocus())
+                QTest.keyClick(workspace.windowHandle(), Key.Key_X)
+                self.assertEqual(tabs.address.text(), 'keep this')
+
+    def test_controls_and_hide_widgets_skip_an_address_from_a_closed_tab(self):
+        workspace = self.maximized_workspace()
+        win = workspace.windowHandle()
+        tabs = workspace.tiles['Browser'].body
+        self.edit(tabs.address, 'keep this')
+        for shortcut in ('Ctrl+Alt+C', 'Alt+F4', 'Ctrl+Shift+Space'):
+            with self.subTest(shortcut=shortcut):
+                tabs.new_tab()
+                tabs.navigate(GUIDE)
+                self.edit(tabs.address, 'closing tab')
+                QTest.keySequence(win, QKeySequence(shortcut))
+                self.assertTrue(workspace.center.isVisible() or workspace.clean)
+                tabs.close_tab(1)
+                QTest.keyClick(win, Key.Key_Escape)
+                app.processEvents()
+                self.assertFalse(workspace.center.isVisible() or workspace.clean)
+                QTest.keyClick(win, Key.Key_X)
+                self.assertEqual(tabs.address.text(), 'keep this')
+
+    def test_shortcuts_during_tab_drag_keep_the_selected_page_and_draft_in_sync(self):
+        for shortcut, expected in [('Ctrl+W', 'first'), ('Ctrl+T', ''), ('Ctrl+Tab', 'first')]:
+            with self.subTest(shortcut=shortcut):
+                tabs = self.browser(onlineSuggestions=False)
+                self.edit(tabs.address, 'first')
+                tabs.new_tab()
+                self.edit(tabs.address, 'second')
+                bar, win = tabs.tabs, tabs.windowHandle()
+                left, right = (bar.mapTo(tabs, bar.tabRect(i).center()) for i in (0, 1))
+                QTest.mousePress(win, LEFT, pos=right)
+                try:
+                    for step in range(1, 6):
+                        QTest.mouseMove(win, right + (left - right) * (step / 5))
+                    self.assertEqual(bar.currentIndex(), 0)
+                    self.assertEqual(tabs.address.text(), 'second')
+                    QTest.keySequence(win, QKeySequence(shortcut))
+                    QTest.mouseMove(win, right)
+                finally:
+                    QTest.mouseRelease(win, LEFT, pos=right)
+                app.processEvents()
+                self.assertEqual(bar.count(), {'Ctrl+W': 1, 'Ctrl+T': 3, 'Ctrl+Tab': 2}[shortcut])
+                self.assertEqual(bar.currentIndex(), tabs.stack.currentIndex())
+                self.assertEqual(tabs.address.text(), expected)
+                QTest.keyClick(win, Key.Key_X)
+                self.assertEqual(tabs.address.text(), expected + 'x')
+                tabs.hide()
 
     def test_arrow_keys_escape_and_selected_site_in_address_bar(self):
         tabs = self.browser()

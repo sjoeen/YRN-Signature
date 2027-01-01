@@ -44,6 +44,7 @@ class TabStrip(QTabBar):
     def __init__(self,parent=None):
         super().__init__(parent)
         self._close_target=None
+        self._left_down=False
 
     def tabInserted(self,index):
         super().tabInserted(index)
@@ -66,6 +67,7 @@ class TabStrip(QTabBar):
         e.accept()
 
     def mousePressEvent(self,e):
+        if e.button()==Qt.MouseButton.LeftButton:self._left_down=True
         if e.button()==Qt.MouseButton.MiddleButton:
             i=self.tabAt(e.position().toPoint())
             self._close_target=self.tabData(i) if i>=0 else None
@@ -73,6 +75,7 @@ class TabStrip(QTabBar):
         else:super().mousePressEvent(e)
 
     def mouseReleaseEvent(self,e):
+        if e.button()==Qt.MouseButton.LeftButton:self._left_down=False
         if e.button()==Qt.MouseButton.MiddleButton:
             target,self._close_target=self._close_target,None
             i=self.tabAt(e.position().toPoint())
@@ -80,6 +83,16 @@ class TabStrip(QTabBar):
                 self.tabCloseRequested.emit(i)
             e.accept()
         else:super().mouseReleaseEvent(e)
+
+    def finish_drag(self):
+        # Qt ignores selection changes while dragging and keeps an index
+        # into the tab list until release. Finish only the strip's gesture
+        # before a shortcut or a self-closing page changes that list.
+        if not self._left_down:return
+        self._left_down=False
+        pos=QPointF(QCursor.pos())
+        super().mouseReleaseEvent(QMouseEvent(QEvent.Type.MouseButtonRelease,
+            self.mapFromGlobal(pos),pos,Qt.MouseButton.LeftButton,Qt.MouseButton.NoButton,MOD.NoModifier))
 
 
 
@@ -364,6 +377,7 @@ class Tabs(QWidget):
         if not (preserve_draft and self.address.isModified()):self.address.selectAll()
 
     def cycle(self,step):
+        self.tabs.finish_drag()
         if self.tabs.count():self.tabs.setCurrentIndex((self.tabs.currentIndex()+step)%self.tabs.count())
 
     def finish_address_edit(self):
@@ -397,19 +411,32 @@ class Tabs(QWidget):
         video.view.setFocus()
         return True
 
-    def new_tab(self):
+    def new_tab(self,*,focus=True):
+        self.tabs.finish_drag()
         if self.video:self.video.finish()
         page=Horizon(self.api,self.navigate,self.submit_text)
         i=self.stack.addWidget(page)
         self.tabs.addTab(self.api.icon('Browser'),'New tab')
         self.tabs.setCurrentIndex(i)
         self.switched(i)
-        if self.isVisible():self.focus_url()
+        if focus and self.isVisible():self.focus_url()
 
     def close_tab(self,i):
         if not 0<=i<self.stack.count():return
+        self.tabs.finish_drag()
         current=i==self.tabs.currentIndex()
-        if current and self.video:self.video.finish()
+        if current:
+            # A site can close itself while the user types in another tile
+            # or a panel. Check ownership before removing the focused page.
+            focused=QApplication.focusWidget()
+            resume=focused is self or self.isAncestorOf(focused)
+            if self.video:
+                resume=resume or focused is self.video or self.video.isAncestorOf(focused)
+                self.video.finish()
+            # While another window or dialog is active, Qt remembers Home's
+            # last control. Retire a stale target without arming another tab.
+            if not resume and self.isAncestorOf(self.window().focusWidget()):
+                self.setFocus()
         page=self.stack.widget(i)
         self.stack.removeWidget(page);page.deleteLater()
         self.tabs.removeTab(i)
@@ -418,9 +445,9 @@ class Tabs(QWidget):
         if not current:
             self.fit_bar()
             return
-        if not self.tabs.count():self.new_tab()
+        if not self.tabs.count():self.new_tab(focus=False)
         else:self.switched(self.tabs.currentIndex())
-        self.focus_url(preserve_draft=True)
+        if resume:self.focus_url(preserve_draft=True)
 
     def switched(self,i):
         if self.video:
@@ -443,6 +470,12 @@ class Tabs(QWidget):
         # tabs, or opening a different tab from a sidebar preview, is harmless.
         field=self.address
         old=self._address_page
+        # Controls and Hide widgets remember a widget, not its owning tab.
+        # Dismissal must never resume a different page's address draft.
+        host=self.window()
+        center=getattr(host,'center',None)
+        if getattr(center,'return_focus',None) is field:center.return_focus=None
+        if getattr(host,'_hidden_focus',None) is field:host._hidden_focus=None
         if old is not None and field.isModified() and self.stack.indexOf(old)>=0:
             cursor=field.cursorPosition()
             anchor=cursor
@@ -606,8 +639,5 @@ class Tabs(QWidget):
         v.titleChanged.connect(title)
         v.urlChanged.connect(lambda _:self.update_bar(v,preserve_draft=True))
         v.loadFinished.connect(loaded)
-        def close_view():
-            leave_video()
-            self.close_tab(self.stack.indexOf(v))
-        v.page().windowCloseRequested.connect(close_view)
+        v.page().windowCloseRequested.connect(lambda:self.close_tab(tab_index()))
         return v
