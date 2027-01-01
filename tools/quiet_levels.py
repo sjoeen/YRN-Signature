@@ -8,6 +8,7 @@ import fcntl
 import json
 import os
 import re
+import stat
 import subprocess
 import tempfile
 import time
@@ -196,8 +197,8 @@ def guard():
     pending_refresh()
 
 
-def read_backup():
-    data = json.loads(BACKUP.read_text())
+def read_backup(raw=None):
+    data = json.loads(BACKUP.read_bytes() if raw is None else raw)
     if (not isinstance(data, dict) or data.get('steps') != [list(row) for row in STEPS]
             or data.get('volume') not in AUDIO_VALUES):
         raise RuntimeError('Invalid shortcut backup.')
@@ -207,20 +208,56 @@ def read_backup():
     return data
 
 
-def restore(api, *, restore_audio=True):
-    guard()
-    if not BACKUP.exists():
-        if not ENTRY.exists() and matches(api, False):
-            return
-        raise RuntimeError('Missing shortcut backup.')
-    record = read_backup()
-    # Older installations recorded only the effective value. Never guess
-    # whether that was inherited or explicitly selected by the user.
-    local = 'local_volume' in record
-    audio = record.get('local_volume', record['volume'])
-    installed = audio if record['volume'] == 'false' else 'false'
-    if restore_audio and get_audio(local=local, editing=True) not in (audio, installed):
-        raise RuntimeError('Volume settings changed after setup. Leaving them alone.')
+def restore_snapshot(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+            raise RuntimeError(f'Expected a private regular file at {path}')
+        return stream.read(), info
+
+
+def check_snapshot(path, expected):
+    from managed_update import matches as file_matches
+    unchanged = not os.path.lexists(path) if expected is None else file_matches(path, *expected)
+    if not unchanged:
+        raise RuntimeError(f'{path} changed during restore. Keeping your changes.')
+
+
+def remove_checked(path, expected, other, other_expected):
+    # An editor may save while we query KDE or between a check and the rename.
+    # Validate the displaced inode too, including for an identical replacement.
+    check_snapshot(other, other_expected)
+    check_snapshot(path, expected)
+    if expected is None:
+        return
+    folder = Path(tempfile.mkdtemp(dir=path.parent, prefix='.yrn-'))
+    moved = folder/path.name
+    try:
+        path.rename(moved)
+        check_snapshot(other, other_expected)
+        check_snapshot(path, None)
+        check_snapshot(moved, expected)
+        moved.unlink()
+    except BaseException:
+        if os.path.lexists(moved):
+            try:
+                # Never overwrite a second save while recovering the first.
+                os.link(moved, path, follow_symlinks=False)
+                moved.unlink()
+            except OSError as exc:
+                raise RuntimeError(f'Could not put {path} back. Displaced file saved at {moved}') from exc
+        raise
+    finally:
+        if not os.path.lexists(moved):
+            folder.rmdir()
+        sync_directory(path.parent)
+
+
+def check_bindings(api):
     for name, target, key in STEPS:
         if (owners(api, key) - {(POWER, name), (APP, target)}
                 or any(keys(api, app, action) not in ([], [[code(key)]])
@@ -228,23 +265,54 @@ def restore(api, *, restore_audio=True):
             raise RuntimeError('Brightness bindings changed after setup. Leaving them alone.')
     if keys(api, APP, '_launch'):
         raise RuntimeError('The display launcher was customized.')
-    if ENTRY.exists():
-        ENTRY.unlink()
+
+
+def restore(api, *, restore_audio=True):
+    guard()
+    launcher = restore_snapshot(ENTRY)
+    backup = restore_snapshot(BACKUP)
+    if launcher and launcher[0] not in (BODY.encode(), LEGACY_BODY.encode()):
+        raise RuntimeError('The display launcher was customized.')
+    if backup is None:
+        if launcher is None and matches(api, False):
+            return
+        raise RuntimeError('Missing shortcut backup.')
+    record = read_backup(backup[0])
+    # Older installations recorded only the effective value. Never guess
+    # whether that was inherited or explicitly selected by the user.
+    local = 'local_volume' in record
+    audio = record.get('local_volume', record['volume'])
+    installed = audio if record['volume'] == 'false' else 'false'
+
+    def check_audio():
+        if restore_audio and get_audio(local=local, editing=True) not in (audio, installed):
+            raise RuntimeError('Volume settings changed during restore. Leaving them alone.')
+
+    check_bindings(api)
+    check_audio()
+    remove_checked(ENTRY, launcher, BACKUP, backup)
     try:
         refresh()
     finally:
+        check_bindings(api)
+        check_audio()
+        check_snapshot(BACKUP, backup)
+        check_snapshot(ENTRY, None)
         for name, target, key in STEPS:
-            if keys(api, APP, target):
+            # unregister removes the entire action, including any newly assigned keys.
+            current = keys(api, APP, target)
+            if current:
+                if current != [[code(key)]]:
+                    raise RuntimeError('Brightness bindings changed during restore. Leaving them alone.')
                 api.unregister(APP, target)
             if not keys(api, POWER, name):
                 assign(api, name, [code(key)])
         if restore_audio:
-            if get_audio(local=local, editing=True) not in (audio, installed):
-                raise RuntimeError('Volume settings changed during restore. Leaving them alone.')
+            check_audio()
             set_audio(audio, local=local)
     wait_for(api, False)
     finish_refresh()
-    BACKUP.unlink()
+    remove_checked(BACKUP, backup, ENTRY, None)
 
 
 def validate_launcher():

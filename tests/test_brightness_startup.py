@@ -225,6 +225,159 @@ exit "$RESULT"
             self.assertFalse(q.BACKUP.exists())
             q.set_audio.assert_called_with('true', local=False)
 
+    def test_restore_preserves_saves_during_shortcut_checks(self):
+        for body in (q.LEGACY_BODY, q.BODY):
+            for path in (q.ENTRY, q.BACKUP):
+                with self.subTest(legacy=body == q.LEGACY_BODY, path=path):
+                    q.ENTRY.write_text(body)
+                    q.BACKUP.write_bytes(self.before)
+                    edited = self.root/'editor-save'
+                    changed = (body + '# personal\n').encode() if path == q.ENTRY else self.before + b'\n'
+                    edited.write_bytes(changed)
+                    saved = edited.stat()
+
+                    def save(*args):
+                        if edited.exists():
+                            edited.replace(path)
+                        return []
+
+                    self.api.getGlobalShortcutsByKey.side_effect = save
+                    with self.assertRaises(RuntimeError):
+                        q.restore(self.api)
+                    self.assertTrue(os.path.samestat(path.stat(), saved))
+                    self.assertEqual(q.ENTRY.read_bytes(), changed if path == q.ENTRY else body.encode())
+                    self.assertEqual(q.BACKUP.read_bytes(), changed if path == q.BACKUP else self.before)
+                    q.refresh.assert_not_called()
+                    q.assign.assert_not_called()
+                    q.set_audio.assert_not_called()
+
+    def test_restore_checks_displaced_files_and_can_retry(self):
+        rename = Path.rename
+        for path in (q.ENTRY, q.BACKUP):
+            for interrupt in (False, True):
+                with self.subTest(path=path, interrupt=interrupt):
+                    q.BACKUP.write_bytes(self.before)
+                    q.ENTRY.write_text(q.BODY)
+                    original = path.read_bytes()
+                    edited = self.root/'editor-save'
+                    # Even a save with identical bytes belongs to another writer.
+                    edited.write_bytes(original)
+                    saved = edited.stat()
+
+                    def race(src, dest):
+                        if src != path:
+                            return rename(src, dest)
+                        edited.replace(path)
+                        rename(src, dest)
+                        if interrupt:
+                            raise KeyboardInterrupt
+
+                    with (patch.object(Path, 'rename', race),
+                          self.assertRaises(KeyboardInterrupt if interrupt else RuntimeError)):
+                        q.restore(self.api)
+                    self.assertTrue(os.path.samestat(path.stat(), saved))
+                    self.assertEqual(path.read_bytes(), original)
+                    self.assertEqual(q.BACKUP.read_bytes(), self.before)
+                    q.restore(self.api)
+                    self.assertFalse(q.ENTRY.exists() or q.BACKUP.exists())
+
+    def test_restore_preserves_both_saves_during_removal(self):
+        rename = Path.rename
+        first, second = (q.BODY + '# first\n').encode(), (q.BODY + '# second\n').encode()
+
+        def race(src, dest):
+            if src == q.ENTRY:
+                src.write_bytes(first)
+                rename(src, dest)
+                src.write_bytes(second)
+                return
+            return rename(src, dest)
+
+        with patch.object(Path, 'rename', race), self.assertRaises(RuntimeError) as failure:
+            q.restore(self.api)
+        displaced, = q.ENTRY.parent.glob('*/' + q.ENTRY.name)
+        self.assertIn(str(displaced), str(failure.exception))
+        self.assertEqual(displaced.read_bytes(), first)
+        self.assertEqual(q.ENTRY.read_bytes(), second)
+        self.assertEqual(q.BACKUP.read_bytes(), self.before)
+        q.refresh.assert_not_called()
+        q.assign.assert_not_called()
+        q.set_audio.assert_not_called()
+
+    def test_recreated_launcher_stops_restore_before_reassigning_shortcuts(self):
+        custom = q.BODY + '# restored by an editor\n'
+        q.refresh.side_effect = lambda: q.ENTRY.write_text(custom)
+        with self.assertRaises(RuntimeError):
+            q.restore(self.api)
+        self.assertEqual(q.ENTRY.read_text(), custom)
+        self.assertEqual(q.BACKUP.read_bytes(), self.before)
+        q.assign.assert_not_called()
+        q.set_audio.assert_not_called()
+        q.ENTRY.unlink()
+        q.refresh.side_effect = None
+        q.restore(self.api)
+        self.assertFalse(q.BACKUP.exists())
+
+    def test_restore_preserves_shortcut_edited_during_refresh(self):
+        def edit():
+            self.api.shortcutKeys.side_effect = lambda action: (
+                [([q.code('Ctrl+F3')],)] if action[:2] == [q.APP, 'Up'] else [])
+
+        q.refresh.side_effect = edit
+        with self.assertRaisesRegex(RuntimeError, 'bindings changed'):
+            q.restore(self.api)
+        self.assertEqual(q.BACKUP.read_bytes(), self.before)
+        self.api.unregister.assert_not_called()
+        q.assign.assert_not_called()
+        q.set_audio.assert_not_called()
+
+    def test_restore_rechecks_each_action_before_unregistering(self):
+        for _, target, key in q.STEPS:
+            with self.subTest(target=target):
+                q.ENTRY.write_text(q.BODY)
+                q.BACKUP.write_bytes(self.before)
+                self.api.unregister.reset_mock()
+                q.set_audio.reset_mock()
+                reads = 0
+
+                def bindings(action):
+                    nonlocal reads
+                    if action[:2] != [q.APP, target]:
+                        return []
+                    # Both preflight checks pass. The action now has a user's key.
+                    reads += 1
+                    return [([q.code(key if reads <= 2 else 'Ctrl+F3')],)]
+
+                self.api.shortcutKeys.side_effect = bindings
+                with self.assertRaisesRegex(RuntimeError, 'bindings changed'):
+                    q.restore(self.api)
+                self.api.unregister.assert_not_called()
+                q.set_audio.assert_not_called()
+                self.assertEqual(q.BACKUP.read_bytes(), self.before)
+                # Once the conflict is resolved, retry removes the managed key.
+                self.api.shortcutKeys.side_effect = lambda action: (
+                    [([q.code(key)],)] if action[:2] == [q.APP, target] else [])
+                q.restore(self.api)
+                self.api.unregister.assert_called_once_with(q.APP, target)
+                self.assertFalse(q.BACKUP.exists())
+
+    def test_interruption_after_launcher_removal_keeps_backup_for_retry(self):
+        unlink = Path.unlink
+
+        def interrupt(path, *args, **kwargs):
+            unlink(path, *args, **kwargs)
+            if path.name == q.ENTRY.name:
+                raise KeyboardInterrupt
+
+        with patch.object(Path, 'unlink', interrupt), self.assertRaises(KeyboardInterrupt):
+            q.restore(self.api)
+        self.assertFalse(q.ENTRY.exists())
+        self.assertEqual(q.BACKUP.read_bytes(), self.before)
+        q.refresh.assert_not_called()
+        q.restore(self.api)
+        q.refresh.assert_called_once()
+        self.assertFalse(q.BACKUP.exists())
+
     def test_fresh_apply_keeps_shortcuts_and_original_backup(self):
         q.ENTRY.unlink()
         q.BACKUP.unlink()
