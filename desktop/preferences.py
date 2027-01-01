@@ -443,17 +443,24 @@ class Preferences(QWidget):
     def minimumSizeHint(self):
         return QSize(270,150)
 
+    def retargetControlsFocus(self,old,new):
+        # Controls can cover Settings while a field or page is replaced.
+        # Also update where its Escape key should return.
+        if old is None:return
+        center=getattr(self.host,'center',None)
+        previous=getattr(center,'return_focus',None)
+        if isinstance(previous,QWidget) and not sip.isdeleted(previous):
+            if previous is old or old.isAncestorOf(previous):center.return_focus=new
+
     def resizeEvent(self,e):
         super().resizeEvent(e)
         compact=self.width()<640
         old,new=(self.search,self.smallSearch) if compact else (self.smallSearch,self.search)
         transfer=old.hasFocus()
+        self.retargetControlsFocus(old,new)
         self.rail.setVisible(not compact)
         self.small.setVisible(compact)
         self.smallSearch.setVisible(compact)
-        # Controls may be covering Settings when the search box changes.
-        center=getattr(self.host,'center',None)
-        if getattr(center,'return_focus',None) is old:center.return_focus=new
         if transfer:new.setFocus()
         self.path.setVisible(self.width()>500)
         if self.overlay:self.finishAnimation()
@@ -560,8 +567,8 @@ class Preferences(QWidget):
         else:self.category(n)
         # Keep focus in Settings when replacing the focused page. Let Tab
         # enter its new controls without first landing on a window button.
-        if self.area.isAncestorOf(QApplication.focusWidget()):
-            self.area.setFocus()
+        self.retargetControlsFocus(self.area.widget(),self.area)
+        if self.area.isAncestorOf(QApplication.focusWidget()):self.area.setFocus()
         prior=self.area.takeWidget()
         if prior:prior.hide();prior.deleteLater()
         self.area.setWidget(page);self.area.verticalScrollBar().setValue(0)

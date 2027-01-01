@@ -209,7 +209,11 @@ for width,search in [(900,prefs.search),(395,prefs.smallSearch)]:
     if width==900:
         QTest.keyClick(prefs.windowHandle(),Key.Key_Down);assert result.hasFocus()
         QTest.keyClick(prefs.windowHandle(),Key.Key_Return)
-    else:QTest.mouseClick(result,Qt.MouseButton.LeftButton)
+    else:
+        host.center.return_focus=result
+        QTest.mouseClick(result,Qt.MouseButton.LeftButton)
+        assert host.center.return_focus is prefs.area
+        host.center.return_focus=None
     pump()
     assert sip.isdeleted(result) and prefs.current=='Browser' and prefs.area.hasFocus()
     QTest.keyClick(prefs.windowHandle(),Key.Key_Tab)
