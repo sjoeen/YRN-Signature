@@ -442,6 +442,25 @@ class Home(unittest.TestCase):
                            'committed a stale swipe');
                 """)
 
+    def test_swipe_cannot_activate_home_behind_a_modal_dialog(self):
+        for owner in ('pid:ION_PID', 'transientFor:home'):
+            with self.subTest(owner=owner):
+                self.check("""
+                    const modal = client('modal', {dialog:true, modal:true, skipSwitcher:true,
+                        """ + owner + """});
+                    install();
+                    drag(-1, 0.8);
+                    expect(tiles[selection].id === home.internalId, 'wrong preview');
+                    step(-1);
+                    expect(editor.active && !shown && !activations.length && !editor.changes &&
+                           !modal.changes, 'swipe activated a blocked Home');
+                    modal.hidden = true;
+                    drag(-1, 0.8);
+                    step(-1);
+                    expect(home.active && editor.minimized && !modal.changes && shown === 1,
+                           'swipe ignored Home after the dialog was hidden');
+                """)
+
     def test_visible_locker_before_focus_blocks_home_and_restore(self):
         self.check("""
             const screen = workspace.activeScreen;
@@ -958,11 +977,90 @@ class Home(unittest.TestCase):
                            'mistook nested activation for an independent change');
                 """)
 
-    def test_park_restores_nested_dialogs_across_outputs(self):
-        def move(action):
-            with patch.object(wl.os, 'getpid', return_value=100):
-                return '(function(){' + wl._move_code({'0_editor': action}) + '})();'
+    def test_next_reveal_snapshots_new_families_without_forgetting_tucked_ones(self):
+        for hidden in ('true', 'false'):
+            with self.subTest(hidden=hidden):
+                self.check("""
+                    const alreadyHidden = """ + hidden + """;
+                    const prior = client('prior', {dialog:true, transientFor:editor, minimized:true});
+                    const peer = client('peer', {desktops:[2]});
+                    const child = client('child', {desktops:[2], dialog:true, transientFor:peer,
+                                                   minimized:!alreadyHidden});
+                    home.onAllDesktops = true;
+                    workspace.desktops = [1, 2];
+                    cascadeMinimizes();
+                    install();
+                    altTab(home);
+                    workspace.currentDesktop = 2;
+                    onCurrentDesktopChanged();
+                    child.minimized = alreadyHidden;
+                    altTab(home);
+                    expect(editor.minimized && peer.minimized && child.minimized, 'missed second reveal');
+                    altTab(peer);
+                    expect(!editor.minimized && prior.minimized && !peer.minimized &&
+                           child.minimized === alreadyHidden, 'restored a stale family snapshot');
+                """)
 
+    @staticmethod
+    def editor_action(action):
+        with patch.object(wl.os, 'getpid', return_value=100):
+            return '(function(){' + wl._move_code({'0_editor': action}) + '})();'
+
+    def test_manual_parent_minimize_keeps_its_descendants_hidden(self):
+        park = self.editor_action('minimize')
+        for when in ('home', 'before park', 'after park'):
+            with self.subTest(when=when):
+                self.check("""
+                    const other = client('other', {dialog:true, output:2, transientFor:editor});
+                    const local = client('local', {dialog:true, transientFor:other});
+                    const sibling = client('sibling', {dialog:true, output:2, transientFor:other});
+                    const restored = client('restored', {dialog:true, output:2, transientFor:other});
+                    const hidden = client('hidden', {dialog:true, output:2, minimized:true, transientFor:editor});
+                    const untouched = client('visible', {dialog:true, output:2, transientFor:hidden});
+                    const peer = client('peer');
+                    cascadeMinimizes();
+                    install();
+                    altTab(home);
+                    expect(local.minimized && !other.minimized && !sibling.minimized, 'wrong Home scope');
+                """ + (park if when == 'after park' else '') + """
+                    other.minimized = true;
+                    restored.minimized = false;
+                """ + (park if when == 'before park' else '') + """
+                    // The unrelated app is still tucked while the parked family returns.
+                """ + (self.editor_action('restore') if when != 'home' else '') + """
+                    workspace.activeWindow = peer;
+                    expect(peer.active && !editor.minimized && other.minimized && local.minimized &&
+                           sibling.minimized, 'reopened children of a manually minimized dialog');
+                    expect(!restored.minimized && hidden.minimized && !untouched.minimized,
+                           'lost individual restores or pre-existing exceptions');
+                """)
+
+    def test_park_transfers_only_the_tucked_children_of_a_visible_parent(self):
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                self.check("""
+                    editor.output = 2;
+                    const other = client('other', {dialog:true, output:2, transientFor:editor});
+                    const local = client('local', {dialog:true, transientFor:editor});
+                    const nested = client('nested', {dialog:true, transientFor:other});
+                    const prior = client('prior', {dialog:true, minimized:true, transientFor:editor});
+                    const peer = client('peer');
+                    if (""" + ('true' if reverse else 'false') + """) clients.reverse();
+                    cascadeMinimizes();
+                    install();
+                    altTab(home);
+                    expect(!editor.minimized && !other.minimized && local.minimized && nested.minimized &&
+                           prior.minimized, 'wrong initial tuck');
+                """ + self.editor_action('minimize') + """
+                    workspace.activeWindow = peer;
+                    expect(editor.minimized && other.minimized && local.minimized && nested.minimized &&
+                           prior.minimized, 'Home exposed a child of a parked parent');
+                """ + self.editor_action('restore') + """
+                    expect(peer.active && !editor.minimized && !other.minimized && !local.minimized &&
+                           !nested.minimized && prior.minimized, 'lost the transferred child states');
+                """)
+
+    def test_park_restores_nested_dialogs_across_outputs(self):
         for transfer in (False, True):
             for reverse in (False, True):
                 with self.subTest(transfer=transfer, reverse=reverse):
@@ -983,7 +1081,7 @@ class Home(unittest.TestCase):
                             altTab(home);
                             before.minimized = true;
                         }
-                    """ + move('minimize') + """
+                    """ + self.editor_action('minimize') + """
                         workspace.activeWindow = peer;
                         expect(editor.minimized && local.minimized && prior.minimized &&
                                other.minimized !== transfer && remote.minimized !== transfer,
@@ -993,7 +1091,7 @@ class Home(unittest.TestCase):
                             other.minimized = true;
                             undo.minimized = other.minimized = false;
                         }
-                    """ + move('restore') + """
+                    """ + self.editor_action('restore') + """
                         expect(!editor.minimized && !other.minimized && !local.minimized &&
                                prior.minimized && remote.minimized === transfer && peer.active,
                                'wrong family state on restore');
@@ -1052,6 +1150,77 @@ class Home(unittest.TestCase):
                 expect(home.active && editor.minimized && shown === 1, 'quick switch missed Home');
             """)
             script.reset_mock()
+
+    def test_workspace_modal_blocks_quick_switch_and_fullscreen_recovery(self):
+        links, script = self.links()
+        links._shortcut('kwin', 'Walk Through Windows (Reverse)', 1)
+        links.receiver.Activation(True)
+        script.assert_called_once()
+        for owner in ('pid:ION_PID', 'transientFor:home'):
+            with self.subTest(owner=owner):
+                self.check("""
+                    function quick() {
+                """ + script.call_args.args[0] + """
+                    }
+                    const modal = client('edit note', {dialog:true, modal:true, """ + owner + """});
+                    home.output = editor.output = workspace.activeScreen;
+                    editor.fullScreen = true;
+                    editor.frameGeometry = home.output.geometry;
+                    workspace.activeWindow = home;
+                    let attempts = 0;
+                    home.objectNameChanged.connect(() => {
+                        if (home.objectName === marker + '-reveal') ++attempts;
+                    });
+                    install();
+                    workspace.activeWindow = editor;
+                    workspace.activeWindow = home;
+                    expect(activations.pop() === false, 'blocked Home armed a quick switch');
+                    quick();  // A request can already be queued when the dialog opens.
+                    expect(!attempts, 'quick switch or recovery requested a blocked Home');
+                    home.objectName = marker + '-reveal';
+                    expect(!editor.changes && !modal.changes && !shown && home.objectName === marker,
+                           'observer accepted a stale reveal through a modal');
+                    modal.hidden = true;
+                    quick();
+                    expect(editor.minimized && shown === 1, 'hidden dialog blocked Home');
+                """)
+
+    def test_launcher_respects_workspace_modal_before_and_after_restore(self):
+        links, script = self.links()
+        links.receiver.HomeReady(True)
+        self.assertTrue(links.reveal_home())
+        script.assert_called_once()
+        launch = 'function launch() {\n' + script.call_args.args[0] + '\n}'
+        self.check(launch + """
+            const modal = client('edit note', {pid:ION_PID, dialog:true, modal:true});
+            install();
+            launch();
+            expect(editor.active && !editor.changes && !shown, 'launcher activated a blocked layer');
+            workspace.activeWindow = modal;
+            launch();
+            expect(modal.active && !editor.changes && !shown, 'launcher took focus from a dialog');
+            workspace.activeWindow = editor;
+            modal.minimized = true;
+            const other = client('unrelated', {dialog:true, modal:true});
+            launch();
+            expect(home.active && editor.minimized && shown === 1 && modal.minimized && other.minimized,
+                   'unrelated or minimized modal blocked Home');
+            workspace.activeWindow = editor;
+            expect(modal.minimized && !other.minimized, 'restored the wrong dialog');
+        """)
+        self.check(launch + """
+            Object.assign(home, {layer:2, caption:'Workspace', minimizable:true, skipTaskbar:false});
+            const modal = client('portal', {transientFor:home, dialog:true, modal:true});
+            home.minimized = modal.minimized = true;
+            cascadeMinimizes();
+            install();
+            launch();
+            expect(!home.minimized && !modal.minimized && editor.active && !editor.changes && !shown,
+                   'launcher activated Home after restoring its modal');
+            modal.hidden = true;
+            launch();
+            expect(home.active && editor.minimized && shown === 1, 'dismissed modal blocked relaunch');
+        """)
 
     def test_window_cycle_release_before_activation(self):
         links, script = self.links()
