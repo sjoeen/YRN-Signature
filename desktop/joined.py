@@ -131,6 +131,10 @@ class LinkedWindow(QWidget):
         if i>=0:self.select(self.tabs.tabData(i))
 
     def render(self,records):
+        # A manual fit supersedes Horizon's pending launch, even if the user
+        # detaches the window again before that launch finishes settling.
+        launch=getattr(self.host.links,'_brave_launch',None)
+        if launch is not None:launch.joined.update(self.members)
         # Preserve scroll position and keyboard focus while captions change.
         with QSignalBlocker(self.tabs):
             while self.tabs.count()>len(self.members):

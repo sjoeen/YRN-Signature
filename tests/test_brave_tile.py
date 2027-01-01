@@ -339,6 +339,37 @@ class BraveTiles(TestCase):
         self.assertFalse(tile.pending.isActive() or tile.settle.isActive())
         self.links.bind.assert_not_called()
 
+    def test_separate_launch_cannot_be_claimed_after_observer_startup(self):
+        first = self.open_browser()
+        self.host.duplicate('Browser')
+        second = self.host.tiles['Browser#2'].body
+        self.links._latest = ''
+        first.visit(GUIDE)
+        self.host.remove('Browser')
+        flush()
+        # KWin's first report can arrive before the first Brave window maps.
+        # Subsequent links still work, but neither tile owns either window.
+        self.queue_status()
+        self.links.flush_status()
+        second.visit(SEARCH)
+        self.assertEqual(self.api.rpc.call_args_list, [
+            call('web', dict(app='Brave', url=GUIDE)),
+            call('web', dict(app='Brave', url=SEARCH))])
+        self.queue_status(window(1))
+        self.links.flush_status()
+        self.assertFalse(second.pending.isActive() or second.settle.isActive())
+        self.queue_status(window(1, active=False), window(2))
+        self.host.remove('Browser#2')
+        self.links.flush_status()
+        self.links.bind.assert_not_called()
+        self.links.request_close.assert_not_called()
+        # After the untracked requests settle, a fresh launch can fit normally.
+        self.expire(self.links._brave_launch.timeout)
+        self.api.rpc.reset_mock()
+        self.attach(self.open_browser(), window(3))
+        self.host.remove('Browser')
+        self.links.request_close.assert_called_once_with(window(3)['id'])
+
     def test_keyboard_suggestion_opens_once_and_hides_the_popup(self):
         tile = self.open_browser()
         tile.q.setFocus()
@@ -387,6 +418,45 @@ class BraveTiles(TestCase):
         self.expire(tile.settle)
         self.assertIsNone(self.links.bound_id(tile))
         self.assertEqual(self.links.bound_id(other), new['id'])
+        self.host.remove('Browser')
+        self.links.request_close.assert_not_called()
+
+    def test_detached_manual_join_stays_detached_when_launch_settles(self):
+        tile = self.open_browser()
+        self.search(tile)(True, '')
+        new = window(1)
+        self.links._set([new])
+        self.host.join_window(new)
+        self.host.tiles['Window'].body.detach(new['id'])
+        self.assertFalse(self.host.linked)
+        self.expire(tile.settle)
+        self.assertFalse(tile.pending.isActive())
+        self.host.toast.assert_not_called()
+        self.assertIsNone(self.links.bound_id(tile))
+        self.host.remove('Browser')
+        self.links.request_close.assert_not_called()
+
+    def test_detached_saved_group_member_stays_detached_after_launch_reply(self):
+        from saved_groups import restore_group
+        tile = self.open_browser()
+        editor = window(1, desktop='kate.desktop', wmclass='kate', app='Kate', active=False)
+        new = window(2)
+        self.links._set([editor])
+        done = self.search(tile)
+        self.links._set([editor, new])
+        preset = dict(apps=[editor['desktop'], new['desktop']], active=0)
+        self.api.data['windowGroupsV1'] = [preset]
+        self.assertEqual(restore_group(self.host, preset, [editor['id'], new['id']]), '')
+        group = self.host.tiles['Window'].body
+        group.detach(new['id'])
+        self.assertEqual(group.members, [editor['id']])
+        self.links._set([dict(editor, active=True), dict(new, active=False)])
+        done(True, '')
+        self.expire(tile.settle)
+        self.assertFalse(tile.pending.isActive())
+        self.host.toast.assert_not_called()
+        self.assertIsNone(self.links.bound_id(tile))
+        self.assertEqual(self.links.bound_id(group), editor['id'])
         self.host.remove('Browser')
         self.links.request_close.assert_not_called()
 

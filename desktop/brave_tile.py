@@ -14,6 +14,7 @@ class _BraveLaunch(QObject):
     def __init__(self, links, before):
         super().__init__(links)
         self.links, self.before = links, before
+        self.joined = set()
         self.timeout = QTimer(self, singleShot=True, interval=7000)
         self.timeout.timeout.connect(self.release)
 
@@ -72,15 +73,20 @@ class BraveTile(Browser):
             return
         # A browser may share one process across all its windows. Never guess
         # between two simultaneous YRN launches, or move a pre-existing window.
-        if getattr(self.links, '_brave_launch', None) is not None:
+        launch = getattr(self.links, '_brave_launch', None)
+        if launch is not None and launch.before is not None:
             self.api.toast('Wait for your other Brave window to open.')
             return
-        before = self.links.snapshot_ids()
+        before = self.links.snapshot_ids() if launch is None else None
         if before is None:
-            # KWin has not listed the existing windows yet. Opening the link is
-            # safe, but there is no basis for deciding which window to fit.
+            # Without a baseline even the first KWin report may predate this
+            # window. Keep opening links separately for the launch interval
+            # so another tile cannot claim a late window from this request.
+            if launch is None:
+                launch = self.links._brave_launch = _BraveLaunch(self.links, None)
+            launch.timeout.start()
             self.api.rpc('web', {'url': url, 'app': 'Brave'})
-            self.api.toast('Brave will open separately while the window list is loading.')
+            self.api.toast('Brave will open separately. Use Fit to widget in the sidebar.')
             return
         ticket = self.ticket = self.links._brave_launch = _BraveLaunch(self.links, before)
         self.candidates = set()
@@ -148,6 +154,11 @@ class BraveTile(Browser):
         if not self.ticket or not self.started or not self.isVisible() or len(self.candidates) != 1:
             return
         wid = next(iter(self.candidates))
+        if wid in self.ticket.joined:
+            # The user chose a destination already. Leave it alone, including
+            # a detached or inactive tab, without prompting them to fit again.
+            self._cancel()
+            return
         candidate = next((w for w in self.links.windows if w['id'] == wid), None)
         if (not candidate or not candidate['active'] or candidate['minimized']
                 or not is_brave(candidate) or not candidate.get('normal', True)):
