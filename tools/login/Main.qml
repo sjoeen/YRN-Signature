@@ -28,6 +28,7 @@ Rectangle {
     readonly property bool sessionAvailable: session.currentIndex >= 0 && session.currentIndex < session.count
     readonly property string loginName: manual ? username.text.trim() : selectedUser.login
     readonly property bool canLogin: !locked && !updatingAccounts && sessionAvailable && loginName.length > 0
+        && !(manual && username.inputMethodComposing) && !(needsPassword && password.inputMethodComposing)
 
     function initialIndex(model) {
         return model.count === 0 ? -1 : (model.lastIndex >= 0 && model.lastIndex < model.count ? model.lastIndex : 0)
@@ -39,17 +40,22 @@ Rectangle {
         target.forceActiveFocus(Qt.TabFocusReason)
     }
 
+    function clearEntry(entry) {
+        if (entry.inputMethodComposing && entry.activeFocus) Qt.inputMethod.reset()
+        // TextInput.clear() is undoable. A text assignment also discards edit history.
+        // Uncommitted input can remain on screen even when length is zero.
+        if (!entry.length && (entry.inputMethodComposing || entry.canUndo || entry.canRedo)) entry.text = " "
+        entry.text = ""
+    }
+
     function resetPassword() {
         reveal.held = false
-        // TextInput.clear() is undoable. A text assignment also discards edit history.
-        // Force a change if the user had already deleted all input manually.
-        if (!password.length && (password.canUndo || password.canRedo)) password.text = " "
-        password.text = ""
+        clearEntry(password)
     }
 
     function changeAccount(index) {
         root.resetPassword()
-        username.text = ""
+        clearEntry(username)
         errorMessage = ""
         account.currentIndex = index
         Qt.callLater(focusEntry)
@@ -423,7 +429,7 @@ Rectangle {
                     border.color: username.activeFocus ? "#efdcff" : "#906aa8"
                     border.width: username.activeFocus ? 2 : 1
                 }
-                onAccepted: if (root.loginName) password.forceActiveFocus()
+                onAccepted: if (root.loginName && !inputMethodComposing) password.forceActiveFocus()
                 onTextEdited: { root.resetPassword(); root.errorMessage = "" }
                 Keys.onEscapePressed: if (userBack.visible) userBack.click()
             }
@@ -476,6 +482,10 @@ Rectangle {
                     objectName: "password"
                     x: 91; y: 29; width: 200; height: 52
                     visible: root.needsPassword && !root.locked
+                    // Qt can draw IME preedit in clear text even in Password mode.
+                    // Keep keyboard focus and composition while showing dots instead.
+                    readonly property bool hidePreedit: inputMethodComposing && !reveal.showing
+                    opacity: hidePreedit ? 0 : 1
                     focus: true
                     clip: true
                     autoScroll: true
@@ -519,13 +529,14 @@ Rectangle {
                     }
                 }
                 Label {
-                    visible: root.locked
+                    objectName: "passwordDots"
+                    visible: root.locked || (password.visible && password.hidePreedit)
                     x: password.x; y: password.y; width: password.width; height: password.height
                     font.pixelSize: 14
                     font.letterSpacing: 5.8
                     horizontalAlignment: Text.AlignLeft
                     color: "#fff6ff"
-                    text: "●".repeat(root.submittedDots)
+                    text: "●".repeat(root.locked ? root.submittedDots : Math.min(11, password.length + 1))
                 }
                 Action {
                     id: reveal

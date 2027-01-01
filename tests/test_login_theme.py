@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QUrl
-from PyQt6.QtGui import QGuiApplication, QImage
+from PyQt6.QtGui import QGuiApplication, QImage, QInputMethodEvent
 from PyQt6.QtQuick import QQuickView
 from PyQt6.QtTest import QTest
 
@@ -140,6 +140,13 @@ class ThemeTest(unittest.TestCase):
         QTest.keyClick(self.view, key, modifier)
         QTest.qWait(20)
 
+    def compose(self, preedit='', commit=''):
+        event = QInputMethodEvent(preedit, [])
+        if commit:
+            event.setCommitString(commit)
+        self.app.sendEvent(self.view, event)
+        QTest.qWait(20)
+
     def mouse(self, name, event=QTest.mouseClick):
         item = self.item(name)
         centre = item.mapToScene(QPointF(item.width()/2, item.height()/2)).toPoint()
@@ -154,6 +161,8 @@ class ThemeTest(unittest.TestCase):
     def assert_forgotten(self):
         entry = self.item('password')
         self.assertEqual(entry.property('length'), 0)
+        self.assertFalse(entry.property('inputMethodComposing'))
+        self.assertEqual(entry.property('displayText'), '')
         self.assertFalse(entry.property('canUndo') or entry.property('canRedo'))
 
     def wait_until(self, condition):
@@ -347,6 +356,64 @@ class ThemeTest(unittest.TestCase):
         self.key(Qt.Key.Key_A)
         self.key(Qt.Key.Key_Return)
         self.assertEqual(self.item('mockSDDM').property('inputLength'), 2)
+
+    def test_preedit_is_masked_cleared_and_never_submitted(self):
+        self.addCleanup(self.app.setLayoutDirection, self.app.layoutDirection())
+        self.app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self.load(self.greeter, 640, 480)
+        password = self.item('password')
+        backend = self.item('mockSDDM')
+        self.compose('مخفي')
+        self.assertTrue(password.property('inputMethodComposing'))
+        self.assertEqual(password.opacity(), 0)
+        self.assertTrue(self.item('passwordDots').isVisible())
+        self.assertEqual(self.item('passwordDots').property('text'), '●')
+        self.key(Qt.Key.Key_Return)
+        self.assertEqual(backend.property('submissions'), 0)
+        self.key(Qt.Key.Key_Escape)
+        self.assert_forgotten()
+        self.compose('مخفي')
+        self.root.removeFirstSession()
+        self.assert_forgotten()
+        self.compose('مخفي', commit='å')
+        self.assertFalse(self.item('submit').isEnabled())
+        self.key(Qt.Key.Key_Return)
+        self.assertEqual(backend.property('submissions'), 0)
+        self.compose(commit='ن')
+        self.assertEqual(password.opacity(), 1)
+        self.assertEqual(password.property('displayText'), '●●')
+        self.key(Qt.Key.Key_Tab)
+        self.assertEqual(self.focus(), 'reveal')
+        QTest.keyPress(self.view, Qt.Key.Key_Space)
+        self.assertEqual(password.property('displayText'), 'åن')
+        QTest.keyRelease(self.view, Qt.Key.Key_Space)
+        self.assertEqual(self.focus(), 'password')
+        self.assertEqual(password.property('displayText'), '●●')
+        self.key(Qt.Key.Key_Return)
+        self.assertEqual(backend.property('inputLength'), 2)
+        self.assert_forgotten()
+
+    def test_keyboard_account_switch_discards_uncommitted_input(self):
+        self.load(self.greeter, 800, 480)
+        self.compose('未')
+        for expected in ('submit', 'username'):
+            self.key(Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier)
+            self.assertEqual(self.focus(), 'account')
+            self.key(Qt.Key.Key_Space)
+            self.key(Qt.Key.Key_Down)
+            self.key(Qt.Key.Key_Return)
+            self.assertEqual(self.focus(), expected)
+            self.assert_forgotten()
+        self.compose('未', commit='a')
+        self.assertFalse(self.root.property('canLogin'))
+        self.key(Qt.Key.Key_Return)
+        self.assertEqual(self.focus(), 'username')
+        self.key(Qt.Key.Key_Escape)
+        self.assertEqual(self.focus(), 'password')
+        self.assertEqual(self.root.property('loginName'), 'fixture')
+        self.assertFalse(self.item('username').property('inputMethodComposing'))
+        self.assertEqual(self.item('username').property('text'), '')
+        self.assertEqual(self.item('mockSDDM').property('submissions'), 0)
 
     def test_late_failure_restores_form(self):
         self.load(self.greeter)
