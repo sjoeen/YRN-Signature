@@ -197,9 +197,34 @@ QTest.keyClick(prefs.smallSearch, Qt.Key.Key_Escape);pump()
 assert not prefs.query
 prefs.searchChanged('Browser');pump()
 QTest.keyClick(prefs.smallSearch, Qt.Key.Key_Return);pump()
-assert prefs.current=='Browser' and not prefs.query
+assert prefs.current=='Browser' and not prefs.query and prefs.smallSearch.hasFocus()
 prefs.back();pump();assert prefs.current==pf.CATEGORIES[-1]
+# When navigation deletes a focused result, Tab should enter the new
+# settings page. Its shortcuts must still work after leaving an editor.
+for width,search in [(900,prefs.search),(395,prefs.smallSearch)]:
+    prefs.resize(width,525);pump()
+    assert search.hasFocus()
+    QTest.keyClicks(search,'browser');pump()
+    result=prefs.resultButtons[0]
+    if width==900:
+        QTest.keyClick(prefs.windowHandle(),Key.Key_Down);assert result.hasFocus()
+        QTest.keyClick(prefs.windowHandle(),Key.Key_Return)
+    else:QTest.mouseClick(result,Qt.MouseButton.LeftButton)
+    pump()
+    assert sip.isdeleted(result) and prefs.current=='Browser' and prefs.area.hasFocus()
+    QTest.keyClick(prefs.windowHandle(),Key.Key_Tab)
+    assert prefs.area.widget().isAncestorOf(app.focusWidget())
+    field=prefs.siteRows[0][0];field.setFocus();pump();assert field.hasFocus()
+    QTest.keySequence(prefs.windowHandle(),QKeySequence('Alt+Left'));pump()
+    assert prefs.current==pf.CATEGORIES[-1] and prefs.area.hasFocus()
+    QTest.keySequence(prefs.windowHandle(),QKeySequence('Ctrl+F'));pump()
+    assert search.hasFocus()
+# A resize behind Controls must only retarget its pending return.
+host.center.return_focus=prefs.smallSearch
+prefs.area.setFocus()
 prefs.resize(900,650);pump()
+assert prefs.area.hasFocus() and host.center.return_focus is prefs.search
+host.center.return_focus=None
 # An error delivered after leaving its page should not interrupt another page.
 page('Accounts');jump('Users');assert prefs.current=='Users';jump('Manage local users')
 cb=api.rpc.call_args.args[2]
@@ -271,6 +296,7 @@ simple_button('Undo removal').click();pump()
 assert len(api.get('Browser')['sites'])==2
 simple_button('+ Add site').click();pump()
 title,link=prefs.siteRows[-1]
+assert title.hasFocus()
 for field,text in [(title,'Docs'),(link,'docs.example.org')]:
     field.setText(text);field.textEdited.emit(text)
 assert api.get('Browser')['sites'][-1]==['Docs','docs.example.org']

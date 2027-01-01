@@ -446,9 +446,15 @@ class Preferences(QWidget):
     def resizeEvent(self,e):
         super().resizeEvent(e)
         compact=self.width()<640
+        old,new=(self.search,self.smallSearch) if compact else (self.smallSearch,self.search)
+        transfer=old.hasFocus()
         self.rail.setVisible(not compact)
         self.small.setVisible(compact)
         self.smallSearch.setVisible(compact)
+        # Controls may be covering Settings when the search box changes.
+        center=getattr(self.host,'center',None)
+        if getattr(center,'return_focus',None) is old:center.return_focus=new
+        if transfer:new.setFocus()
         self.path.setVisible(self.width()>500)
         if self.overlay:self.finishAnimation()
 
@@ -552,6 +558,10 @@ class Preferences(QWidget):
         elif n in INBOX:self.alerts(n)
         elif n in LOCAL_PAGES:self.topic(n)
         else:self.category(n)
+        # Keep focus in Settings when replacing the focused page. Let Tab
+        # enter its new controls without first landing on a window button.
+        if self.area.isAncestorOf(QApplication.focusWidget()):
+            self.area.setFocus()
         prior=self.area.takeWidget()
         if prior:prior.hide();prior.deleteLater()
         self.area.setWidget(page);self.area.verticalScrollBar().setValue(0)
