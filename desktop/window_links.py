@@ -367,10 +367,9 @@ function watchFullscreen(w) {
         adjust();
     });
     w.minimizedChanged.connect(function() {
-        if (w.fullScreen || (restoreBody && !w.minimized)) {
-            restoreBody = false;
-            adjust();
-        }
+        // Invalidate the old reply on every hide. Only a current reply
+        // while visible can complete a pending fullscreen exit.
+        if (w.fullScreen || restoreBody) adjust();
     });
 }
 const watch = function(w) {
@@ -482,11 +481,13 @@ for (const [id,cmd] of Object.entries(moves)) {
         if (focus) workspace.activeWindow=w;
         continue;
     }
+    // A normal Brave window may have minimized after the layout snapshot.
+    // Finish that resize without changing its visibility or focus.
     if (focus) {
         if (w.fullScreen) w.fullScreen=false;
         w.setMaximize(false,false);
         w.minimized=false;
-    } else if (w.fullScreen || w.minimized) continue;
+    } else if (w.fullScreen || (w.minimized && !(id in braveTiles))) continue;
     if (w.moveable) {
         const g = w.resizeable ? {width,height} : w.frameGeometry;
         const rect = {x,y,width:g.width,height:g.height};
@@ -902,27 +903,20 @@ if (home && !homeLocked()) {
         if self._bound.get(widget)!=active or not all(self._known(i) for i in [active,*park]):
             return False
         self._pending_fit.pop(widget,None)
-        rect=self._box(widget)
-        if not rect:return False
+        placement=self._placement(widget,active)
+        if not placement:return False
         # Activating the selected client releases Home's remaining windows.
         # Transfer the inactive clients first, regardless of KWin list order.
         commands={wid:'minimize' for wid in park}
-        commands[active]=rect+[True]
+        commands[active]=placement[0]+[True]
         if not self._move(commands):return False
-        self._last[active]=rect
+        self._last[active]=placement
         self._restored({active})
         self._parked.update(park)
         return True
 
     def eventFilter(self,obj,event):
         if self._bound and event.type() in (QEvent.Type.Resize,QEvent.Type.Move,QEvent.Type.Show):
-            # A fullscreen browser covers the tile's header too. The tile can
-            # change size even when the body's own rectangle is unchanged.
-            if obj.objectName()=='tile':
-                for widget,wid in self._bound.items():
-                    if (wid in self._last and not sip.isdeleted(widget) and
-                            widget.parentWidget() is obj and self._brave(wid)):
-                        self._last.pop(wid)
             self._settle.start(185)
         return False
 
@@ -933,6 +927,16 @@ if (home && !homeLocked()) {
         if w<100 or h<75:return None
         return [p.x(),p.y(),w,h]
 
+    def _placement(self,widget,wid):
+        # Compare settled bounds so a temporary animation offset does not
+        # undo a manual move. Fullscreen Brave also covers the tile's header,
+        # which can change size without changing the body.
+        body=self._box(widget)
+        if not body:return None
+        tile=widget.parentWidget()
+        outer=self._box(tile) if tile and tile.objectName()=='tile' and self._brave(wid) else None
+        return body,outer
+
     def _brave(self,wid):
         return self._known(wid) and any(w['id']==wid and w.get('normal',True) and is_brave(w) for w in self.windows)
 
@@ -941,36 +945,40 @@ if (home && !homeLocked()) {
         settings=self.host.api.get('Browser',{})
         if full and isinstance(settings,dict) and settings.get('videoFullscreen')=='Fill display':return None
         for widget,linked in self._bound.items():
-            if linked!=wid or sip.isdeleted(widget) or not widget.isVisible():continue
+            if linked!=wid or sip.isdeleted(widget):continue
             tile=widget.parentWidget()
-            if full and tile and tile.objectName()=='tile':return self._box(tile)
-            return self._box(widget)
+            outer=full and tile is not None and tile.objectName()=='tile'
+            area=self._box(tile if outer else widget) if widget.isVisible() else None
+            # A native restore can request a frame before the tile appears or
+            # during its entrance animation. Retry once that geometry settles.
+            cached=self._last.get(wid)
+            if cached and area!=(cached[1] if outer else cached[0]):self._last.pop(wid)
+            return area
 
     def fit(self,widget):
         wid=self._bound.get(widget)
         self.flush_status()
         if self._bound.get(widget)!=wid or not self._known(wid):return False
-        rect=self._box(widget)
-        if not rect:return False
-        placed=self._move({wid:rect+[True]})
+        placement=self._placement(widget,wid)
+        if not placement:return False
+        placed=self._move({wid:placement[0]+[True]})
         if placed:
-            self._last[wid]=rect
+            self._last[wid]=placement
             self._restored({wid})
         return placed
 
     def _follow(self):
-        # KWin skips non-focusing moves while minimized. Leave the previous
-        # frame cached so a restore can apply the latest layout exactly once.
+        # Defer moves for clients already known to be minimized. Leave the
+        # previous frame cached so restoration can apply the latest layout.
         if self._events.isActive():self.snapshot_ids()
         minimized={w['id'] for w in self.windows if w['minimized']}
-        commands={}
+        changed={}
         for widget,wid in list(self._bound.items()):
-            if wid in minimized:continue
-            rect=self._box(widget)
-            if rect and self._known(wid) and self._last.get(wid)!=rect:
-                commands[wid]=rect+[False]
-        if commands and self._move(commands):
-            for wid,command in commands.items():self._last[wid]=command[:4]
+            if wid in minimized or not self._known(wid):continue
+            placement=self._placement(widget,wid)
+            if placement and self._last.get(wid)!=placement:changed[wid]=placement
+        if changed and self._move({wid:body+[False] for wid,(body,_) in changed.items()}):
+            self._last.update(changed)
 
     def _move(self,commands):
         try:

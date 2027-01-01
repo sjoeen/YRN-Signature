@@ -144,6 +144,94 @@ class LinkedFullscreen(TestCase):
         self.links._follow()
         self.script.assert_called_once()
 
+    def test_minimize_between_layout_snapshot_and_kwin_move(self):
+        self.links._watching = True
+        self.js('a.moveable=a.resizeable=true')
+        self.assertTrue(self.links.fit(self.body))
+        self.move()
+        self.script.reset_mock()
+        self.tile.move(100, 150)
+        self.links._follow()
+        # KWin sees the minimize after the desktop sent the new bounds.
+        # The cached rectangle already matches this layout on restoration.
+        self.js('workspace.activeWindow=b; a.minimized=true; a.minimizedChanged.fire()')
+        self.move()
+        self.assertEqual(self.js('[a.minimized,workspace.activeWindow===b]'), [True, True])
+        self.links._receive(self.js('JSON.stringify(rows)'))
+        self.links.flush_status()
+        self.js('a.minimized=false; a.minimizedChanged.fire(); flush()')
+        self.links._receive(self.js('JSON.stringify(rows)'))
+        self.links._follow()
+        self.script.assert_called_once()
+        self.assertEqual(self.js('[rect(a),workspace.activeWindow===b]'), [[103, 226, 594, 320], True])
+
+    def test_unchanged_tile_keeps_manual_frame_on_restore(self):
+        self.links._watching = True
+        self.js('a.moveable=a.resizeable=true')
+        self.assertTrue(self.links.fit(self.body))
+        self.move()
+        self.script.reset_mock()
+        self.js('a.frameGeometry={x:90,y:60,width:640,height:500}; workspace.activeWindow=b')
+        self.js('a.minimized=true; a.minimizedChanged.fire()')
+        self.links._receive(self.js('JSON.stringify(rows)'))
+        self.links.flush_status()
+        self.tile.hide()
+        self.tile.show()
+        # The entrance animation offsets the tile by 14 pixels before
+        # returning it to its original position. No lasting bounds changed.
+        self.tile.move(TILE[0], TILE[1] + 14)
+        self.tile.move(*TILE[:2])
+        self.js('a.minimized=false; a.minimizedChanged.fire(); flush()')
+        self.links._receive(self.js('JSON.stringify(rows)'))
+        self.links._follow()
+        self.script.assert_not_called()
+        self.assertEqual(self.js('[rect(a),workspace.activeWindow===b]'), [[90, 60, 640, 500], True])
+
+    def test_fullscreen_restore_during_entrance_animation(self):
+        self.js('a.fullScreen=true')
+        self.assertTrue(self.links.fit(self.body))
+        self.move()
+        self.script.reset_mock()
+        self.tile.hide()
+        self.js('workspace.activeWindow=b; a.minimized=true; a.minimizedChanged.fire()')
+        self.tile.show()
+        self.js('a.minimized=false; a.minimizedChanged.fire()')
+        self.tile.move(TILE[0], TILE[1] + 14)
+        self.js('flush()')
+        self.assertEqual(self.js('rect(a)'), self.links._box(self.tile))
+        self.tile.move(*TILE[:2])
+        self.links._follow()
+        self.script.assert_called_once()
+        self.move()
+        self.assertEqual(self.js('[rect(a),workspace.activeWindow===b]'), [TILE, True])
+
+    def test_fullscreen_exit_before_native_activation_shows_tile(self):
+        self.links._watching = True
+        self.js('a.moveable=a.resizeable=true')
+        self.assertTrue(self.links.fit(self.body))
+        self.move()
+        self.js('var original=a.frameGeometry; change(a,true); flush()')
+        self.tile.move(100, 150)
+        self.links._follow()
+        self.move()
+        self.assertEqual(self.js('rect(a)'), [100, 150, 600, 400])
+        self.script.reset_mock()
+        self.tile.hide()
+        self.js('a.minimized=true; a.minimizedChanged.fire()')
+        self.links._receive(self.js('JSON.stringify(rows)'))
+        self.links.flush_status()
+        # KWin restores the old normal frame. Its request for the new one
+        # arrives before the batched activation makes the tile visible.
+        self.js('change(a,false); a.frameGeometry=original')
+        self.js('a.active=true; a.minimized=false; a.minimizedChanged.fire(); flush()')
+        self.assertEqual(self.js('rect(a)'), BODY)
+        self.links.changed.connect(self.tile.show)
+        self.links._receive(self.js('JSON.stringify(rows)'))
+        self.links._follow()
+        self.script.assert_called_once()
+        self.move()
+        self.assertEqual(self.js('rect(a)'), [103, 226, 594, 320])
+
     def test_display_preference(self):
         self.host.api['Browser']['videoFullscreen'] = 'Fill display'
         self.js('change(a,true); flush()')
@@ -171,6 +259,53 @@ class LinkedFullscreen(TestCase):
         self.tile.move(120, 60)
         self.js('a.minimized=false; a.minimizedChanged.fire(); flush()')
         self.assertEqual(self.js('rect(a)'), [123, 136, 594, 320])
+
+    def test_minimizing_again_during_fullscreen_exit_retries_on_next_restore(self):
+        self.links._watching = True
+        self.js('a.moveable=a.resizeable=true')
+        self.assertTrue(self.links.fit(self.body))
+        self.move()
+        self.js('var original=a.frameGeometry; workspace.activeWindow=b; change(a,true); flush()')
+        self.tile.move(100, 150)
+        self.links._follow()
+        self.move()
+        self.assertEqual(self.js('rect(a)'), [100, 150, 600, 400])
+        self.script.reset_mock()
+
+        def minimize(hidden):
+            self.js(f'a.minimized={json.dumps(hidden)}; a.minimizedChanged.fire()')
+            self.links._receive(self.js('JSON.stringify(rows)'))
+            self.links.flush_status()
+            self.links._follow()
+
+        # KWin can restore the normal frame from before the tile moved.
+        # The layout cache already has the new bounds from the fullscreen fit.
+        minimize(True)
+        self.js('change(a,false); a.frameGeometry=original')
+        minimize(False)
+        self.assertEqual(self.js('pending.length'), 1)
+        minimize(True)
+        self.js('flush()')
+        self.assertEqual(self.js('rect(a)'), BODY)
+        minimize(False)
+        self.js('flush()')
+        self.assertEqual(self.js('[rect(a),workspace.activeWindow===b]'),
+                         [self.links._box(self.body), True])
+        minimize(True)
+        minimize(False)
+        self.assertEqual(self.js('pending.length'), 0)
+        self.script.assert_not_called()
+
+    def test_old_exit_reply_cannot_move_a_newly_restored_window(self):
+        self.js("""
+            function minimize(v) { a.minimized=v; a.minimizedChanged.fire(); }
+            change(a,true); flush(); minimize(true); change(a,false);
+            minimize(false); minimize(true); minimize(false);
+            pending.shift()();
+        """)
+        self.assertEqual(self.js('rect(a)'), TILE)
+        self.js('flush()')
+        self.assertEqual(self.js('rect(a)'), BODY)
 
     def test_minimum_size_on_target_output_only_in_normal_mode(self):
         self.host.resize(1920, 1080)
