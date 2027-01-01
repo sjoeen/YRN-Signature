@@ -263,6 +263,96 @@ class BrowserSuggestions(TestCase):
         self.assertEqual(tabs.stack.currentWidget().urls, ['https://log.example.org'])
         self.api.rpc.assert_not_called()
 
+    def test_invalid_saved_shortcut_and_visit_never_replace_horizon(self):
+        broken = 'https://payroll..example.org'
+        self.api.data['horizon.visits'] = [broken, GUIDE]
+        tabs = self.browser(sites=[['Payroll', broken]], onlineSuggestions=False)
+        home = tabs.stack.currentWidget()
+        self.assertEqual(home.visits, [GUIDE])
+        for field in (tabs.address, home.q):
+            suggestions = self.edit(field, 'payro')
+            self.assert_hidden(suggestions)
+            self.assertFalse(suggestions.choices)
+        # The user can also click a shortcut saved by an older build.
+        QTest.mouseClick(home.buttons[0][0], LEFT)
+        self.api.toast.assert_called_once()
+        self.assertIs(tabs.stack.currentWidget(), home)
+        self.assertEqual(home.q.text(), 'payro')
+        self.api.rpc.assert_not_called()
+        self.load.assert_not_called()
+
+    def test_shortcuts_with_nested_urls_and_local_hosts(self):
+        for link in ('example.org/redirect?next=https://example.com', 'intranet:8080/report',
+                     '[2001:db8::1]/docs', 'intranet/path?key=demo'):
+            with self.subTest(link=link):
+                expected = 'https://' + link
+                sites = [['Documents', link]]
+                match, = local_matches('documents', sites)
+                self.assertEqual(match.url, expected)
+                self.assertEqual(local_matches('demo', sites), [])
+                tabs = self.browser(browser='Built-in tabs', sites=sites)
+                home = tabs.stack.currentWidget()
+                QTest.mouseClick(home.buttons[0][0], LEFT)
+                self.assertEqual(tabs.stack.currentWidget().urls, [expected])
+                tabs.hide()
+                widget = self.browser(browser='Brave')
+                self.api.rpc.reset_mock()
+                QTest.mouseClick(widget.buttons[0][0], LEFT)
+                self.assertEqual(self.api.rpc.call_args.args[:2], ('web', {'url': expected, 'app': 'Brave'}))
+                widget.hide()
+                self.api.toast.assert_not_called()
+
+    def test_pasted_private_addresses_never_reach_an_engine(self):
+        request = self.enterContext(patch.object(SearchSuggest, 'request', autospec=True))
+        for external in (False, True):
+            widget = self.browser(browser='Brave' if external else 'Built-in tabs', onlineSuggestions=True)
+            fields = (widget.q,) if external else (widget.address, widget.stack.currentWidget().q)
+            for field in fields:
+                field.setFocus()
+                for value in ('login..example.org/confirm?token=demo', 'name@host.example:8443/notes',
+                              'user@example.org/private', 'git@github.com:user/private.git',
+                              'user:pass word@example.com', 'foo.\texample.org?token=1234',
+                              'www.example.org: 443/private', '192.168.0.5 :8080/secret',
+                              'http ://host.example.org/private', 'foo.com\\path\\secret',
+                              '[2001:db8::1/private', '2001:db8::1/private', '::1/private',
+                              'intranet:8080x/secret', 'slack:open?team=ABC', 'otpauth:totp/secret?key=demo',
+                              'custom+app:private/abc', 'custom+app:open?key=demo',
+                              'https;//localhost:8443/secret', 'https//host.example.org/payroll',
+                              '10.0.0.1:bad port/private', 'localhost:bad port/private',
+                              'user: password@foo.org/path', 'portal .example.org/invoice?token=x',
+                              'portal. example.org/invoice?token=x', '10.0.0.1:bad port/private?token=x',
+                              'foo\u3002 \u3002org/secret',
+                              'a' * (field.maxLength()-1) + '\U0001f600'):
+                    with self.subTest(field=field.accessibleName(), text=value[:40]):
+                        self.api.toast.reset_mock()
+                        field.selectAll()
+                        field.insert(value)
+                        QTest.keyClick(widget.windowHandle(), Key.Key_Return)
+                        self.api.toast.assert_called_once()
+                        self.assertTrue(field.hasFocus())
+                        request.assert_not_called()
+                        self.api.rpc.assert_not_called()
+                        self.load.assert_not_called()
+            widget.hide()
+
+    def test_international_and_rooted_hosts_open_without_suggestions_or_search(self):
+        request = self.enterContext(patch.object(SearchSuggest, 'request', autospec=True))
+        tabs = self.browser(onlineSuggestions=True)
+        for value in ('intranet.example.org./private', 'localhost./private', '127.0.0.1./private',
+                      'intranet/path?key=demo', 'intranet?key=demo', '[::1]:8080/docs',
+                      'foo%2Ecom/private', 'mu\u0308nchen.de/path', '\u4f8b\u5b50\u3002\u6d4b\u8bd5/path',
+                      '\u0909\u0926\u093e\u0939\u0930\u0923.\u092d\u093e\u0930\u0924/path'):
+            with self.subTest(value=value):
+                tabs.focus_url()
+                tabs.address.insert(value)
+                QTest.keyClick(tabs.windowHandle(), Key.Key_Return)
+                expected = QUrl('https://' + value).toString(QUrl.ComponentFormattingOption.FullyEncoded)
+                self.assertTrue(expected)
+                self.assertEqual(tabs.stack.currentWidget().urls[-1], expected)
+                request.assert_not_called()
+                self.api.toast.assert_not_called()
+                self.api.rpc.assert_not_called()
+
     def test_private_or_unsupported_addresses_never_become_searches(self):
         from brave_tile import BraveTile
         from window_links import WindowLinks
@@ -314,6 +404,8 @@ class BrowserSuggestions(TestCase):
             ('http://127.0.0.1:8080/path', 'http://127.0.0.1:8080/path'),
             ('https://example.org/user@site', 'https://example.org/user@site'),
             ('site:example.org maps', ENGINES['Google'] + 'site%3Aexample.org%20maps'),
+            ('site:github.com @author', ENGINES['Google'] + 'site%3Agithub.com%20%40author'),
+            ('intext:me@example.org', ENGINES['Google'] + 'intext%3Ame%40example.org'),
             ('site:https://example.org', ENGINES['Google'] + 'site%3Ahttps%3A%2F%2Fexample.org'),
             ('inurl:/blog/ python', ENGINES['Google'] + 'inurl%3A%2Fblog%2F%20python'),
             ('inurl:?id=', ENGINES['Google'] + 'inurl%3A%3Fid%3D'),
@@ -322,6 +414,20 @@ class BrowserSuggestions(TestCase):
             ('JavaScript: promises and async', ENGINES['Google'] + 'JavaScript%3A%20promises%20and%20async'),
             ('filetype:pdf', ENGINES['Google'] + 'filetype%3Apdf'),
             ('weather: Oslo', ENGINES['Google'] + 'weather%3A%20Oslo'),
+            ('JavaScript: what is a promise?', ENGINES['Google'] + 'JavaScript%3A%20what%20is%20a%20promise%3F'),
+            ('HTTP: 404 error', ENGINES['Google'] + 'HTTP%3A%20404%20error'),
+            ('HTTP: 404', ENGINES['Google'] + 'HTTP%3A%20404'),
+            ('Chrome: change default search engine', ENGINES['Google'] + 'Chrome%3A%20change%20default%20search%20engine'),
+            ('Brave: how to pin tabs', ENGINES['Google'] + 'Brave%3A%20how%20to%20pin%20tabs'),
+            ('node.js / npm', ENGINES['Google'] + 'node.js%20%2F%20npm'),
+            ('weather? city=Oslo', ENGINES['Google'] + 'weather%3F%20city%3DOslo'),
+            ('JavaScript: call map()?', ENGINES['Google'] + 'JavaScript%3A%20call%20map%28%29%3F'),
+            ('hello...?', ENGINES['Google'] + 'hello...%3F'),
+            ('AC/DC', ENGINES['Google'] + 'AC%2FDC'),
+            ('50/50', ENGINES['Google'] + '50%2F50'),
+            ('1..10', ENGINES['Google'] + '1..10'),
+            ('example.com search test', ENGINES['Google'] + 'example.com%20search%20test'),
+            ('find me@host.example', ENGINES['Google'] + 'find%20me%40host.example'),
             ('12:30', ENGINES['Google'] + '12%3A30'),
         ]
         for name in ('address', 'new tab', 'Brave'):

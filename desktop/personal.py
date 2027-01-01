@@ -17,6 +17,9 @@ DEFAULT_SITES = [['GitHub','github.com'],['Claude','claude.ai'],['YouTube','www.
 ENGINES = {'Brave':'https://search.brave.com/search?q=', 'Google':'https://www.google.com/search?q=',
            'DuckDuckGo':'https://duckduckgo.com/?q='}
 BROWSERS = ('System default','Firefox','Chrome','Brave','Chromium','Vivaldi','Zen','Edge','Opera','LibreWolf')
+_URI = re.compile(r'https?//|[a-z][a-z0-9+.-]*\s*(?:[:;]//|:[/\\?#])|'
+                  r'(?:https?|file|ftps?|sftp|ssh|mailto|tel|sms|geo|javascript|data|blob|'
+                  r'about|brave|chrome|view-source|urn|magnet|spotify):', re.I)
 NOTE_COLORS = ['#d7c2ff','#c6ccfa','#edd0eb','#bcb1ea','#d9d3ed']
 KINDS = {'Personal':'#c6aaff','Study':'#90e1cc','Projects':'#ffcc99'}
 LAV, FG, DIM, DARK = '#d1baff','#f7f5ff','#b9b1ce','#241936'
@@ -437,7 +440,8 @@ class Browser(QWidget):
             if item.widget():
                 item.widget().hide()
                 item.widget().deleteLater()
-        self.sites=[list(s) for s in self.prefs.get('sites',DEFAULT_SITES) if isinstance(s,(list,tuple)) and len(s)==2 and all(s)][:6]
+        self.sites=[list(s) for s in self.prefs.get('sites',DEFAULT_SITES) if isinstance(s,(list,tuple)) and len(s)==2
+                    and all(isinstance(v,str) and v for v in s)][:6]
         self.buttons=[]
         for i,(name,url) in enumerate(self.sites):
             holder=QWidget()
@@ -446,7 +450,7 @@ class Browser(QWidget):
             b=Button('',lambda addr=url:self.visit(addr),f'{name} · Drag to reorder or press Ctrl + arrows',h=33,w=33)
             b.moveable(self,i,lambda src,idx=i:self.moveSite(int(src),idx),
                        lambda k,idx=i:self.moveSite(idx,slideIndex(idx,len(self.sites),k)))
-            parsed=url if '://' in url else 'https://'+url
+            parsed=self.address(url)
             hostname=urlsplit(parsed).hostname if self.valid(parsed) else ''
             ident=next((nm for nm,host in DEFAULT_SITES if host==hostname),None)
             if ident:b.setIcon(icon(ident,'#e1d2ff'));b.setIconSize(QSize(18,18))
@@ -498,45 +502,85 @@ class Browser(QWidget):
         self.buttons[j][0].setFocus()
 
     @staticmethod
+    def address(text):
+        # A redirect target in the query is not the address's own scheme.
+        return text if _URI.match(text) else 'https://'+text
+
+    @staticmethod
     def valid(url):
         if not isinstance(url,str) or not url.isprintable() or url!=url.strip():return False
         try:
             u=urlsplit(url)
             _=u.port  # Reject malformed or out-of-range ports before navigation.
             return bool(u.scheme in ('http','https') and u.hostname and u.username is None
-                        and '\\' not in u.netloc and not any(c.isspace() for c in u.netloc))
+                        and '\\' not in u.netloc and not any(c.isspace() for c in u.netloc)
+                        and QUrl(url).isValid())
         except ValueError:
             return False
+
+    @staticmethod
+    def _bare_address(authority,suffix):
+        """Recognize an address without a scheme, before validating its URL."""
+        has_path=suffix.startswith(('/', '\\')) or (len(suffix)>1 and not suffix[1].isspace())
+        # An assignment after a URL delimiter distinguishes a LAN link
+        # from prose such as 'AC/DC' and 'weather? city=Oslo'.
+        host,colon,port=authority.partition(':')
+        host=host.strip()
+        if not any(c.isspace() for c in host):
+            if re.search(r'[?#&][^\s=/?#&]+=',suffix):return True
+            if has_path and colon and '@' in authority:return True
+        if authority.endswith(' ') and suffix.startswith('/ '):return False
+        # A single email can be a search. With a path or port, keep the
+        # private address out of search even if the credentials are invalid.
+        if '@' in authority:
+            return (has_path or ':' in authority) and not any(c.isspace() for c in authority)
+        # Keep incomplete IPv6 literals and private URI paths out of search.
+        if authority.startswith('[') and ':' in authority:return True
+        if has_path and authority.count(':')>1 and re.fullmatch(r'[a-f0-9:.]+',authority,re.I):return True
+        if any(c.isspace() for c in host):
+            # A misplaced space next to a domain separator can invalidate
+            # an otherwise private link. Never repair or search it.
+            return has_path and bool(re.search(r'\s[.\u3002\uff0e\uff61]|[.\u3002\uff0e\uff61]\s',host))
+        if any(c.isspace() for c in port) and not port.strip().isdecimal():
+            return has_path and ('.' in host or host.casefold()=='localhost') and not port.startswith(' ')
+        # A clock time like 12:30 is a search. Require a letter in a LAN name.
+        if colon and has_path and re.fullmatch(r'[a-z][a-z0-9+.-]*',host,re.I):return True
+        if port.isdecimal() and re.fullmatch(r'(?=[\w-]*[a-z])[\w-]+',host,re.I):return True
+        if host.casefold().removesuffix('.')=='localhost':return True
+        # QUrl handles IDNs, encoded dots and the optional DNS root dot.
+        # Check for a separator first because Qt expands integers to IPv4.
+        if not re.search(r'[.\u3002\uff0e\uff61]|%2e',host,re.I):return False
+        return bool(has_path or colon or '.' in QUrl('https://'+host).host().removesuffix('.'))
 
     @staticmethod
     def submit_input(api,text,navigate):
         """Resolve Horizon and address bar input without searching rejected addresses."""
         text=text.strip()
         if not text:return
+        # Pasting can include controls or split a surrogate at the editor's
+        # UTF-16 length limit. Never quote or transmit that incomplete input.
+        if re.search(r'[\x00-\x1f\x7f-\x9f\ud800-\udfff]',text):
+            api.toast('Check the pasted text for unexpected characters.')
+            return
         # Only text before the path, query or fragment can contain credentials
         # or a port. A link like host:8080?to=a@b has no user information.
-        authority=re.split(r'[/#?]',text,maxsplit=1)[0]
+        authority=re.split(r'[/\\#?]',text,maxsplit=1)[0]
+        suffix=text[len(authority):]
         # Keep search operators ahead of ambiguous forms like host:port and
         # scheme:/path. A topic followed by plain words can also be a search.
         search=(re.match(r'(?:site|before|after|filetype|(?:all)?in(?:url|title|text)):',text,re.I) or
-                re.fullmatch(r'(?:https?|javascript|data|spotify):\s+[^\W\d_][\w -]*',text,re.I))
+                re.fullmatch(r'https?:\s+[1-5]\d\d',text,re.I) or
+                re.fullmatch(r'(?:https?|javascript|data|spotify|chrome|brave):\s+'
+                             r'(?:[^\W\d_][\w?!-]*|\w[\w.()-]*\s+[\w.() ?!-]+)',text,re.I))
         if (text.startswith(('/', '\\', './', '../', '~/')) or
-                re.match(r'[^:\s@]+:[^\s@]*@',authority) or
-                re.match(r'[a-z][a-z0-9+.-]*://',text,re.I)):
+                (not search and re.match(r'[^:\s@]+:(?:[^\s@][^@]*)?@',authority))):
             url=text
-        elif not search and (re.match(r'[a-z][a-z0-9+.-]*:[/\\?#]',text,re.I) or
-                re.match(r'(?:https?|file|ftps?|sftp|ssh|mailto|tel|sms|geo|javascript|data|blob|'
-                         r'about|brave|chrome|view-source|urn|magnet|spotify):',text,re.I)):
-            url=text
-        # A clock time like 12:30 is a search. Require a letter in a LAN name.
-        elif not search and re.fullmatch(
-                r'(?:localhost|[\w-]+(?:\.[\w-]+)+|\[[0-9a-f:.]+(?:%[\w.-]+)?\])(?::\S*)?|'
-                r'(?=[\w-]*[a-z])[\w-]+:[0-9]+',authority,re.I):
-            url='https://'+text
+        elif not search and (_URI.match(text) or Browser._bare_address(authority,suffix)):
+            url=Browser.address(text)
         else:
             engine=api.get('Browser',{}).get('engine','Brave')
             url=ENGINES.get(engine,ENGINES['Brave'])+quote(text,safe='')
-        if not Browser.valid(url) or not QUrl(url).isValid():
+        if not Browser.valid(url):
             api.toast('Use an HTTP or HTTPS address without a username or password.')
             return
         navigate(url)
@@ -548,7 +592,7 @@ class Browser(QWidget):
         if self.visits:self.visit(self.visits[0])
 
     def visit(self,url):
-        if '://' not in url:url='https://'+url
+        url=self.address(url)
         if not self.valid(url):
             self.api.toast('Choose an HTTP or HTTPS website.')
             return
@@ -557,7 +601,7 @@ class Browser(QWidget):
             self.visits=[url]+[x for x in self.visits if x!=url][:17]
             self.api.set('horizon.visits',list(self.visits))
             self.sizeContents()
-        app=self.prefs.get('browser') or self.default_app
+        app=self.default_app
         self.api.rpc('web',{'url':url,'app':app if app in BROWSERS else 'System default'},done)
 
     def history(self):

@@ -1,7 +1,6 @@
 """Ion’s native settings panel. All local controls use the shared desktop store."""
 from common import *
 from personal import BROWSERS, ENGINES, DEFAULT_SITES, Browser, icon as glyph
-from urllib.parse import urlsplit
 from html import escape
 import re
 
@@ -1038,15 +1037,15 @@ class Preferences(QWidget):
     def updateSite(self,i):
         title,addr=self.siteRows[i]
         name,url=title.text().strip(),addr.text().strip()
-        address=url if '://' in url else 'https://'+url
-        valid=bool(Browser.valid(address))
-        if valid:
-            target=urlsplit(address)
-            try:
-                _=target.port
-                valid=bool(not target.username and not target.password and not any(c.isspace() for c in url) and
-                           ('.' in target.hostname or target.hostname=='localhost') and not target.hostname.endswith('.'))
-            except ValueError:valid=False
+        address=Browser.address(url)
+        valid=Browser.valid(address) and not any(c.isspace() for c in url)
+        if valid and url!=address:
+            # Keep incomplete single words out of autosave. Explicit URLs,
+            # IPv6 literals and LAN hosts with a path or port are unambiguous.
+            parsed=QUrl(address)
+            host=parsed.host().removesuffix('.')
+            valid=('.' in host or ':' in host or host=='localhost' or parsed.port()>=0
+                   or bool(parsed.path()) or parsed.hasQuery())
         for field,ok,tip in [(title,name,'Enter a site name'),(addr,valid,'Enter a website such as example.com')]:
             field.setStyleSheet('' if ok else 'border-color:#ed98ad;')
             field.setToolTip('' if ok else tip)

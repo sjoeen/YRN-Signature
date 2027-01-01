@@ -240,9 +240,16 @@ assert api.get('native.tools.GitHub.editor')=='editor-1'
 api.set('Browser',{'browser':'Built-in tabs','sites':[['Example','example.org'],['Second','example.com']]})
 page('Browser')
 title,link=prefs.siteRows[0]
-for value in ('','file:///etc/passwd','javascript:alert(1)','https://foo bar','ftp://example.com','https://name:pass@example.org','https://localhost:xyz','https://[broken'):
+for value in ('','file:///etc/passwd','javascript:alert(1)','https://foo bar','ftp://example.com','https://name:pass@example.org','https://localhost:xyz',
+              'https://[broken','https://payroll..example.org','payroll..example.org',
+              'tel:123','[::1]:99999/secret','https;//localhost:8443/secret','intranet:invalid/private'):
     link.setText(value);link.textEdited.emit(value)
     assert api.get('Browser')['sites'][0][1]=='example.org',value
+for value in ('example.org./docs','example\u3002org/docs','example%2Eorg/docs',
+              'https://[::1]:8080/docs','[2001:db8::1]/docs','https://intranet','intranet:8443/private',
+              'intranet/path?key=demo','example.org/redirect?next=https://example.com'):
+    link.setText(value);link.textEdited.emit(value)
+    assert api.get('Browser')['sites'][0][1]==value,value
 link.setText('https://example.net');link.textEdited.emit(link.text())
 assert api.get('Browser')['sites'][0][1]=='https://example.net'
 by_name(controls(QPushButton),'Move up Second').click();pump()

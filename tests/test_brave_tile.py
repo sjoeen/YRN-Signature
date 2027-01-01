@@ -223,6 +223,29 @@ class BraveTiles(TestCase):
         self.assertEqual(self.api.get('Browser'), dict(prefs, browser='Brave', shape='Square', clock=False))
         self.api.rpc.assert_not_called()
 
+    def test_existing_external_widget_keeps_its_target_until_reopened(self):
+        self.api.data['Browser']['browser'] = 'Firefox'
+        tile = self.open_browser()
+        self.assertIs(type(tile), Browser)
+        settings = Preferences('Browser', self.api)
+        self.addCleanup(sip.delete, settings)
+        chooser, = [w for w in settings.findChildren(QComboBox) if w.accessibleName() == 'Browser']
+        for name in ('Built-in tabs', 'Brave'):
+            chooser.setCurrentText(name)
+            self.api.rpc.reset_mock()
+            QTest.mouseClick(tile.buttons[0][0], Qt.MouseButton.LeftButton)
+            self.api.rpc.assert_called_once_with('web', dict(app='Firefox', url=GUIDE), ANY)
+        self.host.remove('Browser')
+        flush()
+        self.assertIs(type(self.open_browser()), BraveTile)
+
+    def test_brave_shortcut_uses_the_outer_address_for_a_redirect(self):
+        link = 'example.org/redirect?next=https://example.com'
+        self.api.data['Browser']['sites'] = [['Redirect', link]]
+        tile = self.open_browser()
+        QTest.mouseClick(tile.buttons[0][0], Qt.MouseButton.LeftButton)
+        self.check_request(tile, 'https://' + link)
+
     def test_search_only_fits_a_new_active_brave_window(self):
         previous = window(1)
         other = window(2, desktop='firefox.desktop', wmclass='firefox', app='Brave', title='Brave Search')

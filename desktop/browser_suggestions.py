@@ -6,7 +6,7 @@ from PyQt6.QtCore import QEvent, QObject, QPoint, QSize, Qt
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QApplication, QBoxLayout, QLabel, QListWidget, QListWidgetItem,
                              QPushButton, QStyle, QStyledItemDelegate, QWidget)
-from personal import DEFAULT_SITES, ENGINES, icon
+from personal import Browser, DEFAULT_SITES, ENGINES, icon
 
 
 class Suggestion(NamedTuple):
@@ -46,12 +46,11 @@ def local_matches(query,sites=DEFAULT_SITES,visits=(),*,limit=_LIMIT):
         matches.append((not any(s.startswith(needle) for s in terms),choice))
 
     def site(url,name=''):
-        if not isinstance(url,str) or len(url)>4096 or not url.isprintable() or '\\' in url:return
-        if name and '://' not in url:url='https://'+url
+        if not isinstance(url,str) or len(url)>4096 or '\\' in url:return
+        if name:url=Browser.address(url)
+        if not Browser.valid(url):return
         try:
             parts=urlsplit(url)
-            if (parts.scheme not in ('http','https') or not parts.hostname or parts.username is not None
-                    or any(c.isspace() for c in parts.netloc)):return
             default_port=443 if parts.scheme=='https' else 80
             if parts.port in (None,default_port) and not name and _origin_path(parts) in _SEARCHES:
                 text=parse_qs(parts.query,max_num_fields=100).get('q',[''])[0].strip()

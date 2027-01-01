@@ -64,8 +64,7 @@ class BraveTile(Browser):
         if self.window_id:
             self.focus_browser()
             return
-        if '://' not in url:
-            url = 'https://' + url
+        url = self.address(url)
         if not self.valid(url):
             self.api.toast('Choose an HTTP or HTTPS website.')
             return

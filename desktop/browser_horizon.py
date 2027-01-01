@@ -228,7 +228,7 @@ class Horizon(Browser):
                 b=Button('',lambda link=url:self.visit(link),name+' · Drag to reorder or press Ctrl + arrows')
                 b.moveable(self,i,lambda src,idx=i:self.moveSite(int(src),idx),
                            lambda k,idx=i:self.moveSite(idx,slideIndex(idx,len(self.sites),k)))
-                parsed=url if '://' in url else 'https://'+url
+                parsed=self.address(url)
                 address=urlsplit(parsed).hostname if self.valid(parsed) else ''
                 ident=next((nm for nm,host in DEFAULT_SITES if host==address),None)
                 add(name,b,icon(ident) if ident else None)

@@ -505,10 +505,10 @@ class Tabs(QWidget):
         view.settings().setAttribute(self.web.QWebEngineSettings.WebAttribute.ForceDarkMode,theme=='Dark')
 
     def navigate(self,url):
-        if self.video:self.video.finish()
-        if '://' not in url:url='https://'+url
+        url=Browser.address(url)
         if not Browser.valid(url):
             self.api.toast('Use an HTTP or HTTPS address.');return
+        if self.video:self.video.finish()
         view=self.stack.currentWidget()
         if not self.is_web_view(view):
             if self.web is None:
@@ -592,7 +592,7 @@ class Tabs(QWidget):
             url=v.url().toString()
             if ok and Browser.valid(url):
                 history=self.api.get('horizon.visits',[])
-                self.api.set('horizon.visits',[url]+[a for a in history if a!=url][:17])
+                self.api.set('horizon.visits',[url]+[a for a in history if a!=url and Browser.valid(a)][:17])
         def request(r):
             if r.isUserInitiated() and r.requestedUrl().scheme() in ('http','https'):
                 self.new_tab();self.navigate(r.requestedUrl().toString())
