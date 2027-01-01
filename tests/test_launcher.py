@@ -25,9 +25,9 @@ with tempfile.TemporaryDirectory() as tmp:
 
     from gi.repository import Gio
     from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
-    from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap, QWheelEvent
+    from PyQt6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPixmap, QWheelEvent
     from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QApplication, QAbstractButton, QLineEdit, QListWidget, QStyleOptionViewItem
+    from PyQt6.QtWidgets import QApplication, QAbstractButton, QKeySequenceEdit, QLineEdit, QListWidget, QStyleOptionViewItem
     from common import APPS, Api, STYLE, backend
     from desktop import Desktop
 
@@ -538,5 +538,48 @@ with tempfile.TemporaryDirectory() as tmp:
     QTest.keyClick(field, Qt.Key.Key_Return)
     assert not host.panel and draft.isVisible() and draft.text() == 'Parked task'
     assert not host.parked and len(host.board) == 6
+
+    # A real Shift+Tab delivers Shift before Tab. Moving backwards must
+    # preserve both the original shortcut and a replacement just recorded.
+    def open_shortcuts():
+        _, ready = open_apps()
+        ready(catalog, '')
+        menu = control('More options').menu()
+        next(action for action in menu.actions() if action.text() == 'Shortcuts').trigger()
+        app.processEvents()
+        return {w.accessibleName(): w for w in host.panel.findChildren(QKeySequenceEdit)}
+
+    def press(sequence):
+        QTest.keySequence(host.windowHandle(), QKeySequence(sequence))
+        app.processEvents()
+
+    def reverse_to(target):
+        for _ in range(24):
+            if target.hasFocus():
+                return
+            press('Shift+Tab')
+        raise AssertionError(('Unreachable by Shift+Tab', target.accessibleName()))
+
+    original = host.shortcuts.copy()
+    fields = open_shortcuts()
+    reverse_to(fields['Hide widgets'])
+    press('Shift+Tab')
+    assert fields['Apps'].hasFocus()
+    assert fields['Hide widgets'].keySequence() == QKeySequence(original['Hide widgets'])
+    press('Tab')
+    press('Ctrl+Shift+U')
+    press('Shift+Tab')
+    assert fields['Apps'].hasFocus()
+    assert fields['Hide widgets'].keySequence() == QKeySequence('Ctrl+Shift+U')
+    reverse_to(next(b for b in host.panel.findChildren(QAbstractButton) if b.text() == 'Save'))
+    press('Space')
+    expected = {**original, 'Hide widgets': 'Ctrl+Shift+U'}
+    assert host.panel is None and host.shortcuts == expected and api.get('ionKeys') == expected
+    fields = open_shortcuts()
+    reverse_to(fields['Hide widgets'])
+    press('Ctrl+Alt+Y')
+    press('Shift+Tab')
+    press('Esc')
+    assert host.panel is None and host.shortcuts == expected and api.get('ionKeys') == expected
     host.close()
-    print('PASS sidebar and Ctrl+K, Gio overrides, labels, icons, stale replies, errors, resize and keyboard launch')
+    print('PASS sidebar and Ctrl+K, Gio overrides, labels, icons, stale replies, errors, resize, keyboard launch and shortcuts')

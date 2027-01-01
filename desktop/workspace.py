@@ -67,6 +67,16 @@ def next_key(name,board):
 from joined import LinkedWindow
 
 
+class ShortcutEdit(QKeySequenceEdit):
+    def keyPressEvent(self,event):
+        # Qt clears the binding as soon as Shift goes down, before Tab
+        # can move to the previous field. The next key carries its modifiers.
+        if event.key() in (Key.Key_Shift,Key.Key_Control,Key.Key_Alt,Key.Key_Meta):
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class Workspace:
     def start_links(self):
         self.links=WindowLinks(self)
@@ -380,7 +390,7 @@ class Workspace:
         body=scrollbox(box)
         fields={}
         for name,value in self.shortcuts.items():
-            field=QKeySequenceEdit(QKeySequence(value))
+            field=ShortcutEdit(QKeySequence(value))
             field.setMaximumSequenceLength(1);field.setAccessibleName(name)
             fields[name]=field
             row(body,label(name),None,field)
