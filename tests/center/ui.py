@@ -175,5 +175,64 @@ with ExitStack() as block:
         c.open_page();c.show_power();c.open_page('Devices');c.show_power();c.show_power('shutdown');c.dismiss()
     wait(260)
     assert not c.isVisible() and not actions()
-    app.removeEventFilter(h);h.close();h.deleteLater();wait(30)
     print('PASS repeated mixed power and controls rebuilds with animations')
+    # A separate Wayland layer receives focus only after it maps.
+    c.make_layer(lambda *args,**kwargs:None)
+    h.apps();wait()
+    search=app.focusWidget()
+    assert isinstance(search,QLineEdit) and h.panel.isAncestorOf(search)
+    for _ in range(2):
+        alt();wait()
+        c.activateWindow();wait()
+        assert app.focusWidget() is button('Cancel')
+        key(app.focusWidget(),Key.Key_Escape)
+        h.activateWindow();wait()
+        assert not c.isVisible() and app.focusWidget() is search and not actions()
+    key(search,Key.Key_Escape)
+    assert h.panel is None
+    print('PASS separate Power layer starts on Cancel and returns focus to Apps')
+    # The independent layer stays open while the user works in Home.
+    # Returning from it must not send Space or Return through a newer panel.
+    h.motion=False
+    h.open('Today',True);wait()
+    today=h.tiles['Today']
+    draft=today.body.input
+    draft.setText('Keep this draft')
+    close=next(b for b in today.head.findChildren(QToolButton) if b.accessibleName()=='Close')
+    for origin in (draft,close):
+        origin.setFocus()
+        c.open_page();c.activateWindow();wait()
+        h.activateWindow();wait()
+        key(h.windowHandle(),Key.Key_K,MOD.ControlModifier)
+        search=app.focusWidget()
+        assert c.isVisible() and isinstance(search,QLineEdit) and h.panel.isAncestorOf(search)
+        search.setText('no-matching-app')
+        c.activateWindow();wait()
+        key(c.windowHandle(),Key.Key_Escape)
+        h.activateWindow();wait()
+        key(h.windowHandle(),Key.Key_Space)
+        key(h.windowHandle(),Key.Key_Return)
+        assert h.tiles.get('Today') is today and draft.text()=='Keep this draft'
+        assert search.hasFocus() and search.text()=='no-matching-app ' and not actions()
+        key(h.windowHandle(),Key.Key_Escape)
+    print('PASS separate Controls respects a newer Apps search and cannot submit or close a covered draft')
+    # Inactive Home can also replace the last focused field altogether.
+    from preferences import Preferences
+    h.settings('Browser');wait()
+    prefs=h.panel.findChild(Preferences)
+    assert prefs.search.hasFocus()
+    c.open_page();c.activateWindow();wait()
+    h.resize(430,735);wait()
+    key(c.windowHandle(),Key.Key_Escape)
+    h.activateWindow();wait()
+    assert prefs.smallSearch.hasFocus()
+    prefs.siteRows[0][0].setFocus()
+    c.open_page();c.activateWindow();wait()
+    prefs.navigate('Home');wait()
+    key(c.windowHandle(),Key.Key_Escape)
+    h.activateWindow();wait()
+    assert prefs.area.hasFocus()
+    key(h.windowHandle(),Key.Key_F,MOD.ControlModifier)
+    assert prefs.smallSearch.hasFocus()
+    print('PASS separate Controls follows Settings focus through resize and page replacement')
+    app.removeEventFilter(h);c.deleteLater();h.close();h.deleteLater();wait(30)

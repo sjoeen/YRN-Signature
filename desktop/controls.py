@@ -2,7 +2,7 @@
 import ctypes
 import time
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QSize, QRect, QRectF, QTimer, QDateTime, QLocale, QPoint
+from PyQt6.QtCore import Qt, QSize, QRect, QRectF, QTimer, QDateTime, QLocale, QPoint, QEvent, QSignalBlocker
 from PyQt6.QtGui import QAction, QKeySequence, QPainter, QColor, QPen, QIcon, QPixmap, QImage, QCursor, QRegion, QPainterPath
 from PyQt6.QtWidgets import (QApplication, QAbstractButton, QFrame, QLabel, QVBoxLayout, QWidget,
     QHBoxLayout, QSlider, QMenu, QLineEdit, QSizePolicy, QScrollArea, QListWidget, QListWidgetItem,
@@ -167,6 +167,40 @@ class RailStatus(QAbstractButton):
         else:self.host.api.icon('settings').paint(p,QRect(30,y-7,15,15))
 
 
+class AppsScrollArea(QScrollArea):
+    _sizes=None
+
+    def ensureWidgetVisible(self,widget,xmargin=50,ymargin=50):
+        if isinstance(widget,QListWidget):
+            if widget.currentItem() is not None:widget.scrollToItem(widget.currentItem())
+            # Qt targets the list's cursor rectangle. Reveal the entire viewport
+            # when it fits so the next keyboard selection is visible too.
+            if widget.height()<=self.viewport().height():
+                return super().ensureWidgetVisible(widget.viewport(),0,0)
+        return super().ensureWidgetVisible(widget,xmargin,ymargin)
+
+    def reveal_result(self,item):
+        if item is None:return
+        results=item.listWidget()
+        if results is not None and results.hasFocus():self.ensureWidgetVisible(results,0,12)
+
+    def event(self,event):
+        handled=super().event(event)
+        if event.type() not in (QEvent.Type.Resize,QEvent.Type.LayoutRequest):return handled
+        if sip.isdeleted(self) or not self.isVisible():return handled
+        # Wrapping desktops can move the focused row after the viewport resizes.
+        # Leave manual scrolling alone when a refresh keeps the same geometry.
+        pane=self.widget()
+        if pane is None:return handled
+        sizes=pane.size(),self.viewport().size()
+        if sizes==self._sizes:return handled
+        self._sizes=sizes
+        current=QApplication.focusWidget()
+        if current is not None and current.isVisible() and pane.isAncestorOf(current):
+            self.ensureWidgetVisible(current,0,12)
+        return handled
+
+
 class ControlCenter(QWidget):
     pages=('Controls','Devices','Apps','Alerts')
     def __init__(self,host):
@@ -308,6 +342,9 @@ class ControlCenter(QWidget):
                 col.addWidget(caption,0,Qt.AlignmentFlag.AlignCenter)
             box.addWidget(button('Log out',lambda:self.show_power('logout'),kind='sub'))
             box.addWidget(cancel)
+        # A new layout child may still be hidden when the independent layer
+        # gains focus. Make Cancel focusable before Qt picks the first action.
+        cancel.show()
         cancel.setFocus()
     def clock(self):
         now=QDateTime.currentDateTime()
@@ -359,10 +396,18 @@ class ControlCenter(QWidget):
         self.data={}
         self.host.indicator.refresh()
         old=getattr(self,'return_focus',None)
+        self.return_focus=None
+        # Home tracks focus independently of a separate layer. Prefer its
+        # newer editor, then a replacement supplied by a panel like Settings.
+        if self.shell:
+            home=self.host
+            panel=home.panel
+            if not home._restore_control(home.focusWidget(),panel) and not home._restore_control(old,panel):
+                (panel if panel is not None else home.area).setFocus()
+            return
         focused=QApplication.focusWidget()
         if (focused is None or focused is old or self.isAncestorOf(focused)) and old is not None and not sip.isdeleted(old) and old.isVisible():
             old.setFocus()
-        self.return_focus=None
 
     def closeEvent(self,event):
         self.dismiss()
@@ -381,7 +426,7 @@ class ControlCenter(QWidget):
         if name=='Alerts':
             self.body.addWidget(self.host.alerts_widget())
             return
-        scroll=QScrollArea()
+        scroll=AppsScrollArea() if name=='Apps' else QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -402,7 +447,9 @@ class ControlCenter(QWidget):
         self.signature=None
         if name=='Controls':self.build_controls()
         if name=='Devices':self.build_devices()
-        if name=='Apps':self.build_apps()
+        if name=='Apps':
+            self.build_apps()
+            self.results.currentItemChanged.connect(scroll.reveal_result)
         self.refresh()
 
     def refresh(self):
@@ -733,10 +780,11 @@ class ControlCenter(QWidget):
         self.box.addWidget(self.pagesHolder)
         self.fit_mode=button('Fit window to widget',None,self.api.icon('tile'),tip='Select an open window to place it on the board')
         self.fit_mode.setCheckable(True)
-        self.fit_mode.setVisible(self.host.links.live)
         self.fit_mode.toggled.connect(lambda _:self.filter_apps())
         if hasattr(self.host,'add_group_controls'):self.host.add_group_controls(self)
         else:self.box.addWidget(self.fit_mode)
+        # Showing an unparented button opens a window and takes focus from search.
+        self.fit_mode.setVisible(self.host.links.live)
         self.arrange_app_controls()
         self.results=QListWidget()
         self.results.setMinimumHeight(210);self.results.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -803,7 +851,9 @@ class ControlCenter(QWidget):
                 item=QListWidgetItem(icon,one_line(name),self.results)
                 item.setData(Qt.ItemDataRole.UserRole,(action,uid))
                 item.setToolTip(name)
-                if self.results.currentRow()<0 or selected==(action,uid):self.results.setCurrentItem(item)
+                if self.results.currentRow()<0 or selected==(action,uid):
+                    # Restoring selection during refresh must respect manual scrolling.
+                    with QSignalBlocker(self.results):self.results.setCurrentItem(item)
         if self.results.count()==0:
             item=QListWidgetItem('No matches',self.results);item.setFlags(Qt.ItemFlag.NoItemFlags)
 

@@ -36,6 +36,84 @@ def review():
  click(one('Review group'))
  return choices()
 def choices():return [w for w in c.group_panel.findChildren(QComboBox) if w.isVisible()]
+def apps_focus():
+ # A button shown before the layout parents it briefly opens its own window.
+ windows=[]
+ class Watch(QObject):
+  def eventFilter(self,obj,event):
+   if event.type()==QEvent.Type.Show and isinstance(obj,QPushButton) and obj.isWindow():
+    windows.append(obj.text())
+   return False
+ watch=Watch()
+ app.installEventFilter(watch)
+ for live in (False,True):
+  l.live=live
+  c.open_page();wait()
+  assert c.tabs['Controls'].hasFocus()
+  for page in ('Devices','Apps'):
+   QTest.keyClick(h.windowHandle(),Key.Key_Tab,MOD.ControlModifier);wait()
+   assert c.page==page
+  assert not windows,windows
+  assert c.fit_mode.isVisible()==live and c.query.hasFocus()
+  QTest.keyClick(h.windowHandle(),Key.Key_X)
+  assert c.query.text()=='x'
+  QTest.keyClick(h.windowHandle(),Key.Key_Tab)
+  assert (c.fit_mode if live else c.results).hasFocus()
+  c.dismiss();wait()
+ app.removeEventFilter(watch)
+ print('PASS Controls keeps keyboard focus in Apps search with and without window linking')
+def apps_resize_focus():
+ def pages(count,active=0):
+  c.show_windows(([(str(i),f'Window {i}','','') for i in range(25)],
+                  [(str(i),f'Desktop {i}',i==active) for i in range(count)]))
+ def visible(w):
+  assert w.hasFocus() and w.visibleRegion().contains(w.rect().center()),(w,w.geometry(),w.visibleRegion().boundingRect())
+ def key(k):
+  QTest.keyClick(h.windowHandle(),k);wait()
+ c.open_page('Apps');wait()
+ pages(1);wait()
+ key(Key.Key_Tab);visible(c.fit_mode)
+ for width,height,count in [(320,488,1),(320,488,11),(1300,820,11),(320,488,11),(320,780,11),(320,420,11)]:
+  h.resize(width,height);pages(count);wait()
+  visible(c.fit_mode)
+ key(Key.Key_Space);assert c.fit_mode.isChecked()
+ key(Key.Key_Tab);visible(c.groups_button)
+ key(Key.Key_Space);assert c.group_panel.isVisible()
+ key(Key.Key_Space);visible(c.query)
+ h.resize(1300,820);wait()
+ for _ in range(3):key(Key.Key_Tab)
+ assert c.results.hasFocus()
+ for k in (Key.Key_Home,Key.Key_End,Key.Key_Up,Key.Key_PageUp,Key.Key_Home):key(k)
+ selected=c.results.currentItem()
+ h.resize(320,488);wait()
+ assert c.results.hasFocus() and c.results.currentItem() is selected
+ def visible_result():
+  viewport=c.results.viewport()
+  point=c.results.visualItemRect(c.results.currentItem()).center()
+  assert viewport.visibleRegion().contains(point) and c.childAt(viewport.mapTo(c,point)) is viewport
+ visible_result()
+ for height in (488,420,350):
+  h.resize(320,height);wait()
+  for k in (Key.Key_Home,Key.Key_End,Key.Key_Up,Key.Key_PageUp):
+   key(k);visible_result()
+   if k==Key.Key_End:assert c.results.currentRow()==25
+ # Programmatic reselection on refresh must respect manual scrolling.
+ bar=c.findChild(QScrollArea).verticalScrollBar()
+ key(Key.Key_End)
+ bar.setValue(0);wait()
+ pages(11,1);wait()
+ assert c.results.hasFocus() and c.results.currentRow()==25 and bar.value()==0
+ key(Key.Key_Up);visible_result()
+ c.query.setFocus()
+ bar.setValue(bar.maximum());wait()
+ bottom=bar.value()
+ pages(11,2);wait()
+ assert bottom>0 and bar.value()==bottom
+ # Rebuild before a pending layout settles. Only the new search field owns focus.
+ pages(1);c.select('Apps');wait()
+ visible(c.query)
+ c.dismiss();h.resize(1300,820);wait()
+ print('PASS focused Apps controls stay visible as desktops wrap and on viewport resize')
 def groups():
  c.open_page('Apps'); wait();assert c.fit_mode.isVisible() and c.query.isVisible() and c.results.isVisible()
  c.show_windows(([],[('1','Desktop 1',True)]));wait(20)
@@ -184,6 +262,8 @@ def home_group(active_first):
  api.data.pop('windowGroupsV1',None)
  print('PASS saved group keeps tucked tabs and prior dialog states:', 'active first' if active_first else 'inactive first')
 start()
+apps_focus()
+apps_resize_focus()
 validate()
 stale_tab_clicks()
 home_group(True)
