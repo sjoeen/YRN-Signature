@@ -71,7 +71,9 @@ class ShortcutEdit(QKeySequenceEdit):
     def keyPressEvent(self,event):
         # Qt clears the binding as soon as Shift goes down, before Tab
         # can move to the previous field. The next key carries its modifiers.
-        if event.key() in (Key.Key_Shift,Key.Key_Control,Key.Key_Alt,Key.Key_Meta):
+        if event.key() in (Key.Key_Shift,Key.Key_Control,Key.Key_Alt,Key.Key_Meta,
+                           Key.Key_AltGr,Key.Key_Mode_switch,Key.Key_Super_L,Key.Key_Super_R,
+                           Key.Key_Hyper_L,Key.Key_Hyper_R):
             event.accept()
             return
         super().keyPressEvent(event)

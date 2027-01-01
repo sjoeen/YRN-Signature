@@ -566,6 +566,8 @@ with tempfile.TemporaryDirectory() as tmp:
     press('Shift+Tab')
     assert fields['Apps'].hasFocus()
     assert fields['Hide widgets'].keySequence() == QKeySequence(original['Hide widgets'])
+    QTest.keyClick(host.windowHandle(), Qt.Key.Key_Super_L, Qt.KeyboardModifier.MetaModifier)
+    assert fields['Apps'].keySequence() == QKeySequence(original['Apps'])
     press('Tab')
     press('Ctrl+Shift+U')
     press('Shift+Tab')
