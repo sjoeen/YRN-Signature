@@ -129,6 +129,49 @@ expect(Workspace.activeWindow===home && home.objectName==='yrn-signature-home-re
 home.objectName='yrn-signature-home'
 step(1)
 expect(Workspace.activeWindow===a,'Return from Home')
+
+// A window-modal dialog on a Wayland layer can lack transientFor. The
+// keyboard switcher also recognizes this case by the workspace PID.
+home.pid=100
+const blocker=Object.assign(client(18),{pid:home.pid,dialog:true,modal:true,skipSwitcher:true})
+Workspace.stackingOrder=[home,b,a,blocker]
+for (const focus of [a,blocker]) {
+    Workspace.activeWindow=focus
+    drag(-1,0.5)
+    expect(tiles[selection].title==='Home','missing blocked Home preview')
+    step(-1)
+    expect(!tiles.length && Workspace.activeWindow===focus && home.objectName==='yrn-signature-home',
+           'swipe through workspace dialog')
+}
+Workspace.activeWindow=a
+step(1)
+expect(Workspace.activeWindow===b,'blocked unrelated app')
+Workspace.activeWindow=a
+blocker.pid=200
+blocker.transientFor=home
+step(-1)
+expect(Workspace.activeWindow===a,'quick swipe through transient')
+for (const flag of ['hidden','minimized','deleted','unrelated']) {
+    blocker[flag]=true
+    if (flag==='unrelated') blocker.transientFor=null
+    step(-1)
+    expect(Workspace.activeWindow===home && home.objectName==='yrn-signature-home-reveal',
+           'inactive or unrelated dialog blocked Home: '+flag)
+    home.objectName='yrn-signature-home'
+    Workspace.activeWindow=a
+    blocker[flag]=false
+}
+// Restoring a minimized regular Home can also uncover its modal child.
+blocker.transientFor=home
+blocker.minimized=true
+let minimizedHome=true
+Object.defineProperty(home,'minimized',{get(){return minimizedHome},set(v){
+    minimizedHome=v; blocker.minimized=v
+}})
+drag(-1,0.5)
+step(-1)
+expect(Workspace.activeWindow===a && home.objectName==='yrn-signature-home',
+       'activated Home after restoring its modal child')
 n
 """
 engine=QJSEngine()

@@ -319,6 +319,14 @@ Item {
             !w.deleted && !w.hidden && !w.minimized && swipeLocker(w))
     }
 
+    function homeBlocked(home) {
+        // A Wayland layer cannot parent a native dialog. Match the Glass
+        // switcher by also checking for a visible modal from the same PID.
+        return home.hidden || home.modal || Workspace.stackingOrder.some(w =>
+            !w.deleted && !w.hidden && !w.minimized && w.modal &&
+            (w.pid === home.pid || w.transientFor === home))
+    }
+
     function sameTarget(preview, target) {
         return !preview || (preview.id === String(target.internalId) && preview.output === target.output &&
             preview.desktop === Workspace.currentDesktop && preview.activity === Workspace.currentActivity)
@@ -373,6 +381,8 @@ Item {
             display(cycleIds, live, i, direction, current)
             return
         }
+        const toHome = homeId && cycleIds[i] === homeId
+        if (toHome && homeBlocked(target)) return dismiss()
         display(cycleIds, live, i, 0, cycleIds[i])
         travel = 1
         if (target !== active) {
@@ -385,11 +395,11 @@ Item {
                 const currentFocus = Workspace.activeWindow
                 if ((currentFocus !== active && currentFocus !== target) || selection < 0 ||
                     screenLocked() || !eligible(target) || target.minimized ||
-                    !sameTarget(preview, target)) return dismiss()
+                    !sameTarget(preview, target) || (toHome && homeBlocked(target))) return dismiss()
             }
             Workspace.activeWindow = target
         }
-        if (homeId && cycleIds[i] === homeId && Workspace.activeWindow === target)
+        if (toHome && Workspace.activeWindow === target && !homeBlocked(target))
             target.objectName = "yrn-signature-home-reveal"
     }
 
