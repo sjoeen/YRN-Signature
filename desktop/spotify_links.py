@@ -11,35 +11,61 @@ _KINDS = {'track': 'title', 'artist': 'artist', 'album': 'album'}
 
 def identifier(value, kind):
     """Accept resource IDs only from known Spotify URL, URI and MPRIS forms."""
-    if not isinstance(value, str) or len(value) > 1024 or kind not in _KINDS:
+    if (not isinstance(value, str) or len(value) > 1024
+            or not isinstance(kind, str) or kind not in _KINDS):
         return ''
-    for prefix in ('spotify:' + kind + ':', '/com/spotify/' + kind + '/',
-                   'https://open.spotify.com/' + kind + '/'):
+    for prefix in ('spotify:' + kind + ':', '/com/spotify/' + kind + '/'):
         if value.startswith(prefix):
             token = value[len(prefix):]
-            if prefix.startswith('https:'):
-                token = token.partition('?')[0].partition('#')[0]
             return token if re.fullmatch(_ID, token) else ''
-    return ''
+    match = re.fullmatch(r'https://open\.spotify\.com/(?:intl-[a-z]{2}/)?'
+                         + kind + '/' + _ID + r'/?(?:[?#].*)?', value)
+    return match.group(1) if match else ''
 
 
 class _Credits(HTMLParser):
     def __init__(self):
         super().__init__()
-        self.track = self.album = ''
+        self.in_head = True
+        self.embedded = []
+        self.track = self.album = None
         self.artists = []
         self.names = []
 
+    def handle_endtag(self, tag):
+        if self.embedded:
+            if tag == self.embedded[-1]:
+                self.embedded.pop()
+        elif tag in ('head', 'html', 'body'):
+            self.in_head = False
+
+    def handle_data(self, data):
+        if not self.embedded and data.strip():
+            self.in_head = False
+
     def handle_starttag(self, tag, attrs):
-        if tag != 'meta':
+        # HTML permits both the opening and closing head tags to be omitted.
+        if not self.in_head:
             return
-        attrs = dict(attrs)
-        key = attrs.get('property') or attrs.get('name')
-        value = attrs.get('content') or ''
-        if key == 'og:url':
-            self.track = identifier(value, 'track')
-        elif key == 'music:album':
-            self.album = identifier(value, 'album')
+        if tag in ('title', 'style', 'script', 'noscript', 'template'):
+            self.embedded.append(tag)
+        if self.embedded:
+            return
+        if tag != 'meta':
+            self.in_head = tag in ('html', 'head', 'base', 'link')
+            return
+        fields = dict(attrs)
+        if any(k in ('property', 'name', 'content') and fields[k] != v for k, v in attrs):
+            raise ValueError('Conflicting Spotify metadata attributes')
+        key = fields.get('property') or fields.get('name')
+        value = fields.get('content') or ''
+        if key in ('og:url', 'music:album'):
+            kind = 'track' if key == 'og:url' else 'album'
+            token = identifier(value, kind)
+            previous = getattr(self, kind)
+            if previous is not None and previous != token:
+                raise ValueError('Conflicting Spotify credits')
+            setattr(self, kind, token)
         elif key == 'music:musician':
             self.artists.append(identifier(value, 'artist'))
         elif key == 'music:musician_description':
@@ -57,7 +83,7 @@ def credits(track):
         response = connection.getresponse()
         if response.status != 200 or response.headers.get_content_type() != 'text/html':
             raise ValueError('No public credits')
-        page = response.read(128 * 1024).decode('utf-8', 'replace').partition('</head>')[0]
+        page = response.read(128 * 1024).decode('utf-8-sig', 'replace')
     finally:
         connection.close()
     meta = _Credits()
@@ -90,7 +116,9 @@ def destination(kind, item, artist_index=None):
         raise ValueError('Missing Spotify credit')
 
     if item.get('spotify') is True:
-        track = identifier(item.get('track_id'), 'track') or identifier(item.get('url'), 'track')
+        track_id = identifier(item.get('track_id'), 'track')
+        url_id = identifier(item.get('url'), 'track')
+        track = '' if track_id and url_id and track_id != url_id else track_id or url_id
         album = identifier(item.get('album_uri'), 'album')
         uris = item.get('artist_uris')
         if kind == 'artist' and isinstance(uris, (list, tuple)) and index < len(uris):
@@ -106,9 +134,8 @@ def destination(kind, item, artist_index=None):
                 album = album or meta.album
                 if kind == 'artist':
                     # Match the name, not the order of collaborators on the page.
-                    matches = [a for a, n in zip(meta.artists, meta.names)
-                               if n == name.casefold() and a]
-                    if len(matches) == 1 and len(meta.artists) == len(meta.names):
+                    matches = [a for a, n in zip(meta.artists, meta.names) if n == name.casefold()]
+                    if len(matches) == 1 and matches[0] and len(meta.artists) == len(meta.names):
                         return 'spotify:artist:' + matches[0], False
                     if (not meta.names and len(meta.artists) == 1 and meta.artists[0]
                             and len(names) <= 1):

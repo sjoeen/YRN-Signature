@@ -83,9 +83,14 @@ class SpotifyLinks(TestCase):
     def test_only_exact_spotify_resource_ids(self):
         for kind in ('album', 'artist', 'track'):
             for value in (f'spotify:{kind}:{TRACK}', f'/com/spotify/{kind}/{TRACK}',
-                          f'https://open.spotify.com/{kind}/{TRACK}?si=discard#extra'):
+                          f'https://open.spotify.com/{kind}/{TRACK}?si=discard#extra',
+                          f'https://open.spotify.com/{kind}/{TRACK}/',
+                          f'https://open.spotify.com/intl-de/{kind}/{TRACK}/?si=discard'):
                 self.assertEqual(links.identifier(value, kind), TRACK)
         for bad in (None, 42, TRACK, TRACK_URL[:-1], TRACK_URL + '0', TRACK_URL + '/extra',
+                    TRACK_URL + '//', TRACK_URL.replace('/track', '/intl-../track'),
+                    TRACK_URL.replace('/track', '/intl-de/extra/track'),
+                    TRACK_URL.replace('/track', '/intl-de%2Ftrack'),
                     TRACK_URL[:-1] + 'å', TRACK_URL + '\n', TRACK_URL + '?' + 's' * 1024,
                     'spotify:track:' + TRACK + '?si=extra', 'spotify:album:' + TRACK,
                     '/com/spotify/episode/' + TRACK, 'https://open.spotify.com.evil.invalid/track/' + TRACK,
@@ -129,6 +134,31 @@ class SpotifyLinks(TestCase):
         self.assertEqual(links.destination('album', other), ('spotify:album:' + FIRST, False))
         self.assertEqual(self.connection.close.call_count, self.https.call_count)
 
+    def test_only_head_metadata_and_consistent_resource_ids_are_trusted(self):
+        tags = page().removeprefix('<head>').removesuffix('</head>')
+        other_url = TRACK_URL.replace(TRACK, 'Z' * 22)
+        conflict = f'<meta property="og:url" content="{other_url}">'
+        other_album = f'<meta property="music:album" content="spotify:album:{FIRST}">'
+        duplicate_attr = tags.replace('name="music:album"', f'name="music:album" content="spotify:album:{FIRST}"')
+        for html in ('<head></HEAD>' + tags, '<html><BODY>' + tags,
+                     '<head><body class="track">' + tags, '<div>' + tags,
+                     '<html>Body text' + tags, '<template>' + tags + '</template>', duplicate_attr,
+                     conflict + tags, tags + conflict, tags + other_album, other_album + tags):
+            with self.subTest(html=html):
+                self.connection.getresponse.return_value = reply(html)
+                self.assertEqual(links.destination('album', song()), ('spotify:search:Winter%20A%26B', True))
+        self.assertEqual(links.credits.cache_info().currsize, 0)
+        localized = TRACK_URL.replace('/track/', '/intl-fr/track/')
+        same_url = f'<meta property="og:url" content="{localized}/">'
+        prefix = '\ufeff<title>Snow</title><script>const tag = "</head>"</script>'
+        self.connection.getresponse.return_value = reply(prefix + tags + same_url + '</HEAD>' + other_album)
+        self.assertEqual(links.destination('track', song(track_id='', url=localized)), (HIGHLIGHT, False))
+
+    def test_conflicting_track_ids_search_the_visible_name_without_a_lookup(self):
+        item = song(url=TRACK_URL.replace(TRACK, 'Z' * 22))
+        self.assertEqual(links.destination('track', item), ('spotify:search:Snow%20A%26B', True))
+        self.assert_no_navigation()
+
     def test_unavailable_public_page_uses_track_id_and_retries(self):
         redirects = reply(page(), status=302)
         wrong_type = reply(page(), content_type='application/json')
@@ -147,6 +177,9 @@ class SpotifyLinks(TestCase):
                 links.credits.cache_clear()
                 self.connection.getresponse.return_value = reply(page(names=names))
                 self.assertEqual(links.destination('artist', song(), 0), ('spotify:search:A%26B', True))
+        links.credits.cache_clear()
+        self.connection.getresponse.return_value = reply(page(musicians=(FIRST, 'bad'), names=('A&amp;B', 'A&amp;B')))
+        self.assertEqual(links.destination('artist', song(), 0), ('spotify:search:A%26B', True))
         links.credits.cache_clear()
         self.connection.getresponse.return_value = reply(page(musicians=(FIRST,), names=()))
         self.assertEqual(links.destination('artist', song(), 1), ('spotify:search:Singer%2C%20Jr.', True))

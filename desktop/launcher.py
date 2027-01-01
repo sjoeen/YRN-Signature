@@ -190,12 +190,23 @@ class AppGrid(QListWidget):
         if key==Key.Key_Space and event.modifiers()==MOD.ControlModifier:return
         super().keyPressEvent(event)
 
+    def mouseMoveEvent(self,event):
+        # Dragging off an icon cancels a click. Qt's rubber band would clear
+        # the highlight while leaving Enter bound to the pressed app.
+        if event.buttons():return
+        super().mouseMoveEvent(event)
+
     def wheelEvent(self,event):
         steps=wheel_delta(self,event)
         if steps:self.page(-steps)
         event.accept()
 
     def resizeEvent(self,event):
+        # Preserve the first full cell even when the other row has selection.
+        # A short final page can be a few pixels shy of a cell boundary.
+        bar=self.horizontalScrollBar()
+        cell=self.gridSize().width()
+        first=(bar.value()+cell-1)//cell if cell>0 else 0
         super().resizeEvent(event)
         size=self.viewport().size()
         self.note.setGeometry(self.viewport().rect())
@@ -203,6 +214,9 @@ class AppGrid(QListWidget):
         self.setGridSize(QSize(max(1,size.width()//self.columns),min(104,size.height())))
         icon_size=trim(size.height()-34,14,36)
         self.setIconSize(QSize(icon_size,icon_size))
+        if first and event.oldSize().width()!=size.width():
+            self.doItemsLayout()  # Update the scroll range before applying the new offset.
+            bar.setValue(first*self.gridSize().width())
         current=self.currentItem()
         if current and not current.isHidden():self.scrollTo(self.currentIndex())
 
@@ -373,4 +387,7 @@ class AppLauncher(QWidget):
             h.place_rail()
             h.api.rpc('systemAction',dict(action='launch',value=key))
         elif key in TILES and self.clone.isChecked():h.duplicate(key)
-        else:h.open(key,self.mode.isChecked() or bool(QApplication.keyboardModifiers()&(MOD.ShiftModifier|MOD.AltModifier)))
+        else:
+            # The checkbox already includes the sidebar request and can override it.
+            h.pair=False
+            h.open(key,self.mode.isChecked() or bool(QApplication.keyboardModifiers()&(MOD.ShiftModifier|MOD.AltModifier)))

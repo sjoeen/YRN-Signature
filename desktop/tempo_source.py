@@ -23,7 +23,8 @@ def output_serial(graph):
     for row in graph:
         if row.get('type')!='PipeWire:Interface:Client':continue
         p=row['info']['props']
-        if (p.get('pipewire.sec.flatpak') is True and
+        if (type(row.get('id')) is int and row['id']>0 and
+                p.get('pipewire.sec.flatpak') is True and
                 p.get('pipewire.access.portal.app_id')=='com.spotify.Client' and
                 p.get('application.process.binary')=='spotify'):
             clients.add(row['id'])
@@ -32,7 +33,8 @@ def output_serial(graph):
         info=row['info']
         p=info['props']
         serial=p.get('object.serial')
-        if (p.get('client.id') in clients and info.get('state')=='running'
+        if (type(p.get('client.id')) is int and p['client.id'] in clients
+                and info.get('state')=='running'
                 and p.get('media.class')=='Stream/Output/Audio'
                 and p.get('application.name')=='Spotify' and p.get('node.name')=='spotify'
                 and type(serial) is int and serial>0):
@@ -95,8 +97,9 @@ class _Job:
             value=measure(self.cancel)
             if value and not self.cancel.is_set():
                 import backend
-                data=backend.desktop_music()
-                if (data.get('spotify') and data.get('playing') and
+                # Match the widget's status source, including playerctl-only sessions.
+                data=backend.music()
+                if (not self.cancel.is_set() and data.get('spotify') and data.get('playing') and
                         data.get('track_id')==self.key[0] and
                         tuple(data.get(k) for k in ('artist','title','album'))==self.key[1:]):
                     self.result=value

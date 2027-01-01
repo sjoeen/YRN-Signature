@@ -214,6 +214,38 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not host.panel and not host.pair and not host.board
     assert actions[1:] == [dict(action='launch', value='three.desktop')]
 
+    # A sidebar request sets the initial checkbox. Only a selection commits it.
+    tile_next = next(b for b in host.buttons if b.name == 'tile')
+    QTest.mouseClick(tile_next, Qt.MouseButton.LeftButton)
+    field, ready = open_apps()
+    ready(catalog, '')
+    mode = control('Tile next app')
+    assert mode.isChecked()
+    QTest.mouseClick(mode, Qt.MouseButton.LeftButton)
+    QTest.keyClick(field, Qt.Key.Key_Escape)
+    assert host.pair and not host.panel
+    with patch.object(api, 'direct') as direct:
+        field, ready = open_apps(keyboard=True)
+        ready(catalog, '')
+        mode = control('Tile next app')
+        assert mode.isChecked()
+        QTest.mouseClick(mode, Qt.MouseButton.LeftButton)
+        assert not mode.isChecked()
+        field.setText('Gmail')
+        QTest.keyClick(field, Qt.Key.Key_Return)
+        direct.assert_called_once_with('Gmail')
+        assert not host.panel and not host.pair and not host.board
+
+        field, ready = open_apps()
+        ready(catalog, '')
+        mode = control('Tile next app')
+        assert not mode.isChecked()
+        QTest.mouseClick(mode, Qt.MouseButton.LeftButton)
+        click(rows('workspace')['Gmail'])
+        assert host.board == ['Gmail'] and not host.panel and not host.pair
+        direct.assert_called_once_with('Gmail')
+        host.remove('Gmail')
+
     field, ready = open_apps()
     ready(catalog, '')
     field.setText('Calendar')
@@ -284,7 +316,7 @@ with tempfile.TemporaryDirectory() as tmp:
     QTest.mouseClick(control('Next workspace page'), Qt.MouseButton.LeftButton)
     selected = next(uid for uid, item in rows('workspace').items() if item.isSelected())
     page_before_reply = onscreen('workspace')
-    demos = [(f'demo{i}.desktop', f'Demo {i:02}', '') for i in range(53)]
+    demos = [(f'demo{i}.desktop', f'Demo {i:02}', '') for i in range(63)]
     ready(demos, '')
     app.processEvents()
     assert onscreen('workspace') == page_before_reply and rows('workspace')[selected].isSelected()
@@ -316,8 +348,8 @@ with tempfile.TemporaryDirectory() as tmp:
         pages.append(onscreen('launch'))
         QTest.mouseClick(forward, Qt.MouseButton.LeftButton)
         app.processEvents()
-        assert pages[-1] != onscreen('launch') and len(pages)<53
-    assert 'demo52.desktop' in onscreen('launch')
+        assert pages[-1] != onscreen('launch') and len(pages) < len(demos)
+    assert demos[-1][0] in onscreen('launch')
     for previous in reversed(pages):
         QTest.mouseClick(control('Previous installed apps page'), Qt.MouseButton.LeftButton)
         app.processEvents()
@@ -407,16 +439,16 @@ with tempfile.TemporaryDirectory() as tmp:
     for _ in range(len(demos) - 1):
         QTest.keyClick(view, Qt.Key.Key_Right)
     app.processEvents()
-    assert view.currentRow() == 52 and not control('Next installed apps page').isEnabled()
+    assert view.currentRow() == len(demos) - 1 and not control('Next installed apps page').isEnabled()
     # Scrolling beyond the last page cannot reset Enter to the first visible app.
     wheel(view, -120)
     for width in (320, 370, 1150):
         host.resize(width, 488)
         app.processEvents()
-        assert 'demo52.desktop' in onscreen('launch') and rows('launch')['demo52.desktop'].isSelected()
+        assert demos[-1][0] in onscreen('launch') and rows('launch')[demos[-1][0]].isSelected()
         assert not control('Next installed apps page').isEnabled()
     QTest.keyClick(view, Qt.Key.Key_Return)
-    assert not host.panel and actions[-1] == dict(action='launch', value='demo52.desktop')
+    assert not host.panel and actions[-1] == dict(action='launch', value=demos[-1][0])
 
     # A sparse filter used to let Qt type-ahead highlight a non-matching app.
     field, ready = open_apps()
@@ -433,6 +465,42 @@ with tempfile.TemporaryDirectory() as tmp:
     assert field.hasFocus() and field.text() == '52' and rows('launch')['demo52.desktop'].isSelected()
     QTest.keyClick(field, Qt.Key.Key_Return)
     assert not host.panel and actions[-1] == dict(action='launch', value='demo52.desktop')
+
+    # Changing columns must keep the unselected row aligned on the same app.
+    host.resize(1150, 740)
+    field, ready = open_apps()
+    ready(demos, '')
+    app.processEvents()
+    view = rows('launch')['demo0.desktop'].listWidget()
+    workspace = next(iter(rows('workspace').values())).listWidget()
+    QTest.mouseClick(control('Next installed apps page'), Qt.MouseButton.LeftButton)
+    first = view.currentRow()
+    QTest.keyClick(view, Qt.Key.Key_Right)
+    QTest.keyClick(view, Qt.Key.Key_Up)
+    assert first > 0 and workspace.hasFocus() and view.currentItem() is None
+    for width in (352, 1150):
+        host.resize(width, 488)
+        app.processEvents()
+        for index in (first, first + 1):
+            assert view.viewport().rect().contains(view.visualItemRect(view.item(index)))
+        assert not view.viewport().rect().intersects(view.visualItemRect(view.item(first - 1)))
+    QTest.keyClick(workspace, Qt.Key.Key_Down)
+    assert view.hasFocus() and view.currentRow() == first + 1
+
+    # Dragging off an icon cancels the click without hiding Enter's target.
+    item = view.item(first + 2)
+    point = view.visualItemRect(item).center()
+    empty = QPoint(point.x(), view.viewport().height() - 2)
+    assert view.itemAt(point) is item and view.itemAt(empty) is None
+    before = len(actions)
+    QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    QTest.mouseMove(view.viewport(), empty)
+    QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=empty)
+    app.processEvents()
+    assert host.panel and len(actions) == before
+    assert view.currentItem() is item and view.selectedItems() == [item]
+    QTest.keyClick(view, Qt.Key.Key_Return)
+    assert not host.panel and actions[before:] == [dict(action='launch', value=demos[first + 2][0])]
 
     host.close()
     print('PASS sidebar and Ctrl+K, Gio overrides, labels, icons, stale replies, errors, resize and keyboard launch')
