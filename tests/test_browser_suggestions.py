@@ -330,6 +330,20 @@ class BrowserSuggestions(TestCase):
                               'user: password@foo.org/path', 'portal .example.org/invoice?token=x',
                               'portal. example.org/invoice?token=x', '10.0.0.1:bad port/private?token=x',
                               'foo\u3002 \u3002org/secret',
+                              'portal . example . org/private', 'portal .example.org/private report',
+                              'www.example.org: bad port/private', 'accounts.example.org: bad port/private',
+                              'javascript: alert( document.title )', 'javascript: console.log( document.URL )',
+                              'javascript: alert (document.title)', 'javascript: void 0',
+                              'javascript: document.title + document.URL', 'javascript: log (token)',
+                              'javascript: window . open (private)', 'javascript: new Date()',
+                              'javascript: document . cookie', 'javascript: console . log ( document.title )',
+                              'HTTPS: Intranet/Payroll June', 'http: intranet #private',
+                              'https: intranet/payroll/June salaries', 'http: intranet/payroll notes',
+                              'https: //company.example/private notes', 'https: localhost/private notes',
+                              'http: company.example/private notes', 'https: company .example.org/private',
+                              'javascript: alert("private message")', 'javascript: alert(1 + 2)',
+                              'data: text/plain,private message', 'data: text/html;charset=utf-8,private notes',
+                              'spotify: track:private identifier', 'brave: //settings/private notes',
                               'a' * (field.maxLength()-1) + '\U0001f600'):
                     with self.subTest(field=field.accessibleName(), text=value[:40]):
                         self.api.toast.reset_mock()
@@ -446,6 +460,19 @@ class BrowserSuggestions(TestCase):
             ('node.js: fs/promises', ENGINES['Google'] + 'node.js%3A%20fs%2Fpromises'),
             ('12:30', ENGINES['Google'] + '12%3A30'),
         ]
+        # Punctuation in a multiword search is not evidence of a mistyped URL.
+        from urllib.parse import quote
+        for query in (
+                'How do I access .git/config?', 'how to create .github/workflows on GitHub',
+                'How do I install .NET/C# on Linux?', 'windows 10 vs. Ubuntu Linux / KDE',
+                '17. mai 2025/2026', "What's .NET/ASP.NET Core?", 'Brave: \u00bfc\u00f3mo sincronizo marcadores?',
+                'Chrome: \u30d6\u30c3\u30af\u30de\u30fc\u30af\u3092\u4fdd\u5b58\u3059\u308b\u306b\u306f\uff1f',
+                'Brave: tips (desktop)', 'HTTP: busy server (503)',
+                'JavaScript: Node.js vs Deno', 'JavaScript: map() vs filter()',
+                'Spotify: Rock & Roll', 'Spotify: Play/Pause not working', 'Brave: what\u2019s up, folks?',
+                'Chrome: how to get 1080p/60fps', 'JavaScript: async/await \u2014 explained',
+                'HTTP: help search #1', 'Chrome: the problem with tabs\u2026'):
+            cases.append((query, ENGINES['Google'] + quote(query, safe='')))
         for name in ('address', 'new tab', 'Brave'):
             widget = self.browser(browser='Brave' if name == 'Brave' else 'Built-in tabs', onlineSuggestions=False)
             for i, (text, expected) in enumerate(cases):
@@ -455,6 +482,7 @@ class BrowserSuggestions(TestCase):
                     field = (widget.q if name == 'Brave' else widget.address if name == 'address'
                              else widget.stack.currentWidget().q)
                     self.api.rpc.reset_mock()
+                    self.api.toast.reset_mock()
                     self.edit(field, text)
                     if i % 2:
                         QTest.keyClick(widget.windowHandle(), Key.Key_Enter, Qt.KeyboardModifier.KeypadModifier)

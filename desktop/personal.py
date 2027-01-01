@@ -539,16 +539,20 @@ class Browser(QWidget):
         # Keep incomplete IPv6 literals and private URI paths out of search.
         if authority.startswith('[') and ':' in authority:return True
         if has_path and authority.count(':')>1 and re.fullmatch(r'[a-f0-9:.]+',authority,re.I):return True
-        if any(c.isspace() for c in host):
-            # A misplaced space next to a domain separator can invalidate
-            # an otherwise private link. Never repair or search it.
-            return has_path and bool(re.search(r'\s[.\u3002\uff0e\uff61]|[.\u3002\uff0e\uff61]\s',host))
+        parts=host.split()
+        if len(parts)>1:
+            # Treat a space by a domain separator as a typo only if that
+            # accounts for *all* spaces. "How to edit .git/config" is prose.
+            if re.search(r"(?<=\w)['’](?=\w)",host):return False
+            dots='.\u3002\uff0e\uff61'
+            return has_path and all(a[-1] in dots or b[0] in dots for a,b in zip(parts,parts[1:]))
         if any(c.isspace() for c in port) and not port.strip().isdecimal():
             # Keep a mistyped port on a local link private, but still
             # accept a search such as 'node.js: fs/promises'.
             if not has_path:return False
             if host.casefold().removesuffix('.')=='localhost' or port.lstrip()[:1].isdecimal():return True
-            return '.' in host and (not port[0].isspace() or host.replace('.','').isdecimal())
+            return '.' in host and (not port[0].isspace() or host.replace('.','').isdecimal()
+                                    or host.casefold().startswith('www.') or host.count('.')>1)
         # A clock time like 12:30 is a search. Require a letter in a LAN name.
         if colon and has_path and re.fullmatch(r'[a-z][a-z0-9+.-]*',host,re.I):return True
         if port.isdecimal() and re.fullmatch(r'(?=[\w-]*[a-z])[\w-]+',host,re.I):return True
@@ -557,6 +561,35 @@ class Browser(QWidget):
         # Check for a separator first because Qt expands integers to IPv4.
         if not re.search(r'[.\u3002\uff0e\uff61]|%2e',host,re.I):return False
         return bool(has_path or colon or '.' in QUrl('https://'+host).host().removesuffix('.'))
+
+    @staticmethod
+    def _search_topic(text):
+        # A label like "Spotify:" or "HTTP:" can introduce a question.
+        # Require a space after the colon and words, not an opaque URI.
+        label,_,phrase=text.partition(':')
+        label=label.casefold()
+        if label not in ('http','https','javascript','data','spotify','chrome','brave'):return False
+        if not phrase[:1].isspace():return False
+        from unicodedata import normalize
+        phrase=normalize('NFKC',phrase.lstrip()).lstrip('¿¡')
+        phrase=re.sub(r"(?<=\w)['’](?=\w)",'',phrase)
+        if label in ('http','https') and re.fullmatch(r'[1-5]\d\d',phrase):return True
+        if re.fullmatch(r'[^\W\d_][\w?!-]*',phrase):return True
+        words=phrase.split()
+        if not re.match(r'\w',phrase) or not any(re.search(r'\w',w) for w in words[1:]):return False
+        # Allow punctuation and compounds such as Play/Pause. Keep URI
+        # payloads, credentials, script expressions and data URLs private.
+        if re.search(r'[@\\=:<>]|//|%[\da-fA-F]{2}|\S#|#(?!\d+\b)|\?\S|(?:^|\s)[.~]*/\S',phrase):return False
+        # Even a single-label host can be the target of a local HTTP link.
+        if '/' in words[0] and (label in ('http','https','data') or words[0].count('/')>1):return False
+        if label=='javascript':
+            # A spaced invocation or property access can be a script too.
+            target=r'[\w$]+(?:\s*\.\s*[\w$]+)*'
+            if re.fullmatch(target,phrase) or re.match(target+r'\s*\((?!\))',phrase):return False
+            if re.match(r'void\s|new\s+[\w$.]+\s*\(',phrase):return False
+            if re.search(r"['\"`;+*{}|\[\]]|&&|\w\((?!\))",phrase):return False
+        host,slash,path=phrase.partition('/')
+        return not slash or not Browser._bare_address(host,slash+path)
 
     @staticmethod
     def submit_input(api,text,navigate):
@@ -572,14 +605,9 @@ class Browser(QWidget):
         # or a port. A link like host:8080?to=a@b has no user information.
         authority=re.split(r'[/\\#?]',text,maxsplit=1)[0]
         suffix=text[len(authority):]
-        # Keep search operators ahead of ambiguous forms like host:port and
-        # scheme:/path. A topic followed by plain words can also be a search.
-        # Ignore apostrophes within words only when recognizing a topic.
-        topic=re.sub(r"(?<=\w)['’](?=\w)",'',text)
+        # Search operators take precedence over ambiguous forms like host:port.
         search=(re.match(r'(?:site|before|after|filetype|(?:all)?in(?:url|title|text)):',text,re.I) or
-                re.fullmatch(r'https?:\s+[1-5]\d\d',text,re.I) or
-                re.fullmatch(r'(?:https?|javascript|data|spotify|chrome|brave):\s+'
-                             r'(?:[^\W\d_][\w?!-]*|\w[\w.()-]*\s+[\w.() ?!-]+)',topic,re.I))
+                Browser._search_topic(text))
         if (text.startswith(('/', '\\', './', '../', '~/')) or
                 (not search and re.match(r'[^:\s@]+:(?:[^\s@][^@]*)?@',authority))):
             url=text
