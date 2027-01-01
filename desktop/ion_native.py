@@ -91,7 +91,10 @@ def watch_requests(app,surface,state,open_controls):
             surface.clean=False
             surface.arrange()
             if not restored:surface.show()
-            if not surface.links.reveal_home():
+            # Until the next live start, installed previews still import the
+            # previous WindowLinks, which only supports the local reveal above.
+            reveal_home=getattr(surface.links,'reveal_home',None)
+            if not callable(reveal_home) or not reveal_home():
                 surface.toast('Workspace is on your desktop. Minimize other apps to see it.')
     watcher=QFileSystemWatcher(app)
     watcher.directoryChanged.connect(process)

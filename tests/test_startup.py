@@ -40,6 +40,8 @@ class Startup(TestCase):
             (['--desktop'],'ion','reveal'),
             (['--desktop','--controls'],'ion','controls'),
             (['--desktop','--test'],'ion-dev','reveal'),
+            (['--window'],'ion-dev','reveal'),
+            (['--window','--test'],'ion-dev','reveal'),
             (['--window','--controls'],'ion-dev','controls'),
         ]:
             state=self.home/'.local/state'/profile
@@ -110,6 +112,24 @@ class Startup(TestCase):
         surface.center.open_page.assert_called_once_with()
         surface.show.assert_called_once_with()
         self.assertEqual(surface.center.toggle.call_count,2)
+
+    def test_staged_preview_uses_previous_window_links(self):
+        # The next-login launcher runs alongside the previous modules until
+        # the live instance lock is free. Older links have no reveal_home.
+        owner=QObject()
+        self.addCleanup(sip.delete,owner)
+        surface=Mock(links=Mock(spec=['live'],live=False))
+        (self.home/'reveal').touch()
+        with patch.object(sys,'excepthook') as error:
+            watch_requests(owner,surface,self.home,True)
+            app.processEvents()
+            error.assert_not_called()
+        surface.center.open_page.assert_called_once_with()
+        surface.arrange.assert_called_once_with()
+        surface.show.assert_called_once_with()
+        surface.toast.assert_called_once()
+        self.assertFalse(surface.clean)
+        self.assertFalse((self.home/'reveal').exists())
 
     def test_relaunch_restores_minimized_windows(self):
         for request,prior in [('reveal',Qt.WindowState.WindowNoState),
