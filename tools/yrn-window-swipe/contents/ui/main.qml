@@ -293,7 +293,7 @@ Item {
     }
 
     function eligible(w) {
-        if (!w || w.deleted || w.lockScreen || w.specialWindow || w.popupWindow ||
+        if (!w || w.deleted || swipeLocker(w) || w.specialWindow || w.popupWindow ||
             w.skipSwitcher || (w.skipTaskbar && w.objectName !== "yrn-signature-home") || !w.wantsInput ||
             !(w.normalWindow || w.dialog)) return false
         if (!w.onAllDesktops && w.desktops.indexOf(Workspace.currentDesktop) === -1)
@@ -301,9 +301,22 @@ Item {
         return !w.activities.length || w.activities.indexOf(Workspace.currentActivity) !== -1
     }
 
+    function swipeLocker(w) {
+        if (!w || w.deleted) return false
+        if (w.lockScreen) return true
+        // KWin 6.7 exposes lockScreen on EffectWindow only. The Wayland
+        // locker is a compositor-owned, untitled layer covering one output.
+        if (!w.normalWindow || !w.wantsInput || w.minimizable || !w.skipSwitcher || !w.skipTaskbar ||
+            w.layer !== 3 || w.caption || w.desktopFileName || String(w.resourceClass) !== "kwin_wayland")
+            return false
+        const frame = w.frameGeometry, screen = w.output?.geometry
+        return frame && screen && frame.x === screen.x && frame.y === screen.y &&
+            frame.width === screen.width && frame.height === screen.height
+    }
+
     function screenLocked() {
-        return Workspace.activeWindow?.lockScreen || Workspace.stackingOrder.some(w =>
-            w.lockScreen && !w.deleted && !w.hidden && !w.minimized)
+        return swipeLocker(Workspace.activeWindow) || Workspace.stackingOrder.some(w =>
+            !w.deleted && !w.hidden && !w.minimized && swipeLocker(w))
     }
 
     function sameTarget(preview, target) {

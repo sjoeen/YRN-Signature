@@ -19,7 +19,7 @@ STATE=Path(os.environ.get('XDG_STATE_HOME') or HOME/'.local/state')/'yrn-appeara
 BACKUP=STATE/'initial.json'
 SWITCHER='kwin/tabbox/yrn-glass-home/contents/ui/main.qml'
 # Only upgrade an existing switcher with the QML tested for this release.
-SWITCHER_DIGEST='6572883d6e2ae112dd28d498af83f0a7d7aba8b06acf4f8ebf4a37003c652bc5'
+SWITCHER_DIGEST='6c76516eb22fc297a8f74023b3318fc2dce369a5fc7334f611f1348ebf6294b8'
 KEYS={
     'kwinrc/org.kde.kdecoration2/library':'org.kde.kwin.aurorae',
     'kwinrc/org.kde.kdecoration2/theme':'org.yrn.signature.glass',

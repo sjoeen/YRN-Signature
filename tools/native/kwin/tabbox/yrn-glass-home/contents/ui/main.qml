@@ -28,7 +28,20 @@ KWin.TabBoxSwitcher {
         const windows = KWin.Workspace.stackingOrder
         return windows.indexOf(home) >= 0 && !windows.some(w =>
             !w.deleted && !w.hidden && !w.minimized &&
-            (w.lockScreen || (w.modal && (w.pid === home.pid || w.transientFor === home))))
+            (switcherLocker(w) || (w.modal && (w.pid === home.pid || w.transientFor === home))))
+    }
+
+    function switcherLocker(w) {
+        if (!w || w.deleted) return false
+        if (w.lockScreen) return true
+        // KWin 6.7 exposes lockScreen on EffectWindow only. The Wayland
+        // locker is a compositor-owned, untitled layer covering one output.
+        if (!w.normalWindow || !w.wantsInput || w.minimizable || !w.skipSwitcher || !w.skipTaskbar ||
+            w.layer !== 3 || w.caption || w.desktopFileName || String(w.resourceClass) !== "kwin_wayland")
+            return false
+        const frame = w.frameGeometry, screen = w.output?.geometry
+        return frame && screen && frame.x === screen.x && frame.y === screen.y &&
+            frame.width === screen.width && frame.height === screen.height
     }
 
     function releaseHomeGuard() {

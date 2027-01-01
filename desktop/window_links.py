@@ -115,9 +115,28 @@ function normalBraveFrame(w, rect) {
 
 # A newly mapped lock surface may be visible before KWin gives it focus.
 _HOME_LOCK="""
+function lockerWindow(w) {
+    if (!w || w.deleted) return false;
+    if (w.lockScreen) return true;
+    // KWin 6.7 exposes lockScreen on EffectWindow only. The Wayland
+    // locker is a compositor-owned, untitled layer covering one output.
+    if (!w.normalWindow || !w.wantsInput || w.minimizable || !w.skipSwitcher || !w.skipTaskbar ||
+        w.layer !== 3 || w.caption || w.desktopFileName || String(w.resourceClass) !== "kwin_wayland")
+        return false;
+    const frame = w.frameGeometry, screen = w.output?.geometry;
+    return frame && screen && frame.x === screen.x && frame.y === screen.y &&
+        frame.width === screen.width && frame.height === screen.height;
+}
 function homeLocked() {
-    return workspace.activeWindow?.lockScreen || workspace.stackingOrder.some(w =>
-        w.lockScreen && !w.deleted && !w.hidden && !w.minimized);
+    return lockerWindow(workspace.activeWindow) || workspace.stackingOrder.some(w =>
+        !w.deleted && !w.hidden && !w.minimized && lockerWindow(w));
+}
+function interruptedFocus(before, target) {
+    // KWin can briefly focus another app or the Plasma desktop during a
+    // minimize. Leave any other handoff (including an unnamed locker) alone.
+    const w = workspace.activeWindow;
+    return w && w !== before && w !== target && !w.desktopWindow &&
+        (w.specialWindow || w.popupWindow || !(w.normalWindow || w.dialog));
 }
 """
 
@@ -132,7 +151,7 @@ const output = function() {
     if (switchingHome) return;
     const rows = [];
     for (const w of workspace.windowList()) {
-        if (w.deleted || w.lockScreen || w.specialWindow || w.popupWindow ||
+        if (w.deleted || lockerWindow(w) || w.specialWindow || w.popupWindow ||
             !(w.normalWindow || w.dialog) || w.pid === ION_PID) continue;
         const id = "0_"+String(w.internalId);
         // A window can rejoin the taskbar while Horizon is launching Brave.
@@ -169,7 +188,7 @@ function recoverHome(w) {
 function appWindow(w) {
     // Switcher and taskbar visibility say nothing about whether a floating
     // window covers Home. Horizon's fullscreen player also shares our PID.
-    if (!w || w.deleted || w.specialWindow || w.popupWindow || w.lockScreen ||
+    if (!w || w.deleted || w.specialWindow || w.popupWindow || lockerWindow(w) ||
         !(w.normalWindow || w.dialog) || homes.has(w)) return false;
     return w.pid !== ION_PID || w.fullScreen || String(w.caption).startsWith("Fullscreen video");
 }
@@ -200,7 +219,7 @@ function syncDialogs(clients, roots, selected) {
 function refocus(w) {
     // Changing a client's minimized state may have activated the locker.
     const active = workspace.activeWindow;
-    if (w.deleted || homeLocked()) return false;
+    if (w.deleted || homeLocked() || interruptedFocus(null, w)) return false;
     if (active !== w) workspace.activeWindow = w;
     return w.active;
 }
@@ -618,8 +637,9 @@ const home = workspace.windowList().find(w => w.pid === ION_PID && !w.deleted &&
     w.objectName === "yrn-signature-home");
 if (home && !homeLocked()) {
     if (ACTIVATE) {
+        const before = workspace.activeWindow;
         if (home.minimized) home.minimized = false;
-        if (!homeLocked()) workspace.activeWindow = home;
+        if (!homeLocked() && !interruptedFocus(before, home)) workspace.activeWindow = home;
     }
     if (home.active && !homeLocked()) home.objectName = "yrn-signature-home-reveal";
 }

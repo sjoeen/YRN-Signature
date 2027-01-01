@@ -95,6 +95,17 @@ const home = client('desktop', {pid:ION_PID, desktopFileName:'ion-workspace', ca
 const editor = client('editor');
 workspace.activeWindow = editor;
 
+// Observed on KWin 6.7 Wayland. A Window lacks EffectWindow.lockScreen,
+// even when the compositor has already activated the locker.
+function plasmaLocker(properties = {}) {
+    const output = {geometry:{x:1280,y:0,width:1152,height:720}};
+    return client('locker-'+clients.length, Object.assign({
+        output, frameGeometry:output.geometry, caption:'', desktopFileName:'',
+        resourceClass:'kwin_wayland', layer:3, normalWindow:true, wantsInput:true,
+        minimizable:false, skipTaskbar:true, skipSwitcher:true
+    }, properties));
+}
+
 const Workspace = workspace, KWin = {Workspace};
 const switcher = {visible:false, cycle:0, selectedHomeId:'', previewHome:null, pendingHome:null,
                   guardedHome:null, noModifierGrab:false};
@@ -448,6 +459,56 @@ class Home(unittest.TestCase):
             expect(!player.minimized && !editor.minimized, 'lost restoration after unlocking');
         """)
 
+    def test_native_wayland_locker_without_effect_flag(self):
+        self.check("""
+            install();
+            const player = client('video', {pid:ION_PID, caption:'Fullscreen video', fullScreen:true});
+            const locker = plasmaLocker();
+            // A locker on the other output must also block a swipe or Alt+Tab.
+            drag(-1, 0.8);
+            step(-1);
+            expect(editor.active && !tiles.length, 'swipe took focus while locking');
+            workspace.activeWindow = home;
+            let changes = 0;
+            workspace.windowActivated.connect(() => ++changes);
+            altTab(null, home);
+            expect(home.active && !changes, 'reselection released focus under lock');
+            home.objectName = marker + '-reveal';
+            expect(!shown && !player.changes && !editor.changes, 'observer missed surface before focus');
+            locker.hidden = true;
+            altTab(home);
+            expect(shown === 1 && player.minimized && editor.minimized, 'blocked unlocked reveal');
+            locker.hidden = false;
+            workspace.activeWindow = locker;
+            expect(locker.active && player.minimized && editor.minimized, 'treated locker like an app');
+            locker.hidden = true;
+            workspace.activeWindow = editor;
+            expect(editor.active && !player.minimized && !editor.minimized, 'lost tucked windows');
+        """)
+
+    def test_home_ignores_lock_lookalikes(self):
+        self.check("""
+            install();
+            // Controls also cover the output. The other surfaces each miss
+            // one characteristic of the native lock window.
+            const controls = plasmaLocker({pid:ION_PID, resourceClass:'ion-workspace'});
+            const overlays = [controls, plasmaLocker({wantsInput:false}),
+                plasmaLocker({caption:'Overlay'}), plasmaLocker({desktopFileName:'example'}),
+                plasmaLocker({layer:2}), plasmaLocker({skipSwitcher:false}),
+                plasmaLocker({skipTaskbar:false}), plasmaLocker({normalWindow:false}),
+                plasmaLocker({frameGeometry:{x:1280,y:0,width:1152,height:719}})];
+            const pinned = plasmaLocker({minimizable:true});
+            home.output = editor.output = pinned.output;
+            expect(!screenLocked() && !overlays.some(switcherLocker),
+                   'an ordinary overlay blocked switching');
+            altTab(home);
+            expect(shown === 1 && home.active && editor.minimized && pinned.minimized,
+                   'an ordinary overlay blocked the observer');
+            altTab(editor);
+            expect(!editor.minimized && !pinned.minimized && !overlays.some(w=>w.changes),
+                   'unrelated overlay was moved');
+        """)
+
     def test_swipe_rechecks_context_after_unminimize(self):
         self.check("""
             install();
@@ -700,23 +761,42 @@ class Home(unittest.TestCase):
 
     def test_lock_takes_focus_during_reveal_or_restore(self):
         for restoring in (False, True):
+            for surface in ("client('locker', {lockScreen:true, hidden:true})",
+                            "plasmaLocker({hidden:true})",
+                            "client('special', {normalWindow:false, specialWindow:true, hidden:true})"):
+                with self.subTest(restoring=restoring, surface=surface):
+                    self.check("""
+                        install();
+                        const restoring = """ + ('true' if restoring else 'false') + """;
+                        if (restoring) altTab(home);
+                        const locker = """ + surface + """;
+                        onMinimize = w => {
+                            if (w !== editor) return;
+                            locker.hidden = false;
+                            workspace.activeWindow = locker;
+                        };
+                        altTab(restoring ? editor : home);
+                        expect(locker.active && shown === Number(restoring), 'overrode the screen locker');
+                        onMinimize = () => {};
+                        locker.hidden = true;
+                        workspace.activeWindow = editor;
+                        expect(editor.active && !editor.minimized, 'failed to restore after unlocking');
+                    """)
+
+    def test_plasma_desktop_fallback_does_not_interrupt_home(self):
+        for restoring in (False, True):
             with self.subTest(restoring=restoring):
                 self.check("""
                     install();
                     const restoring = """ + ('true' if restoring else 'false') + """;
                     if (restoring) altTab(home);
-                    const locker = client('locker', {lockScreen:true, hidden:true});
+                    const desktop = client('Plasma', {desktopWindow:true, normalWindow:false, specialWindow:true});
                     onMinimize = w => {
-                        if (w !== editor) return;
-                        locker.hidden = false;
-                        workspace.activeWindow = locker;
+                        if (w === editor) workspace.activeWindow = desktop;
                     };
                     altTab(restoring ? editor : home);
-                    expect(locker.active && shown === Number(restoring), 'overrode the screen locker');
-                    onMinimize = () => {};
-                    locker.hidden = true;
-                    workspace.activeWindow = editor;
-                    expect(editor.active && !editor.minimized, 'failed to restore after unlocking');
+                    expect(shown === 1 && (restoring ? editor : home).active &&
+                           editor.minimized !== restoring, 'lost focus to the fallback desktop');
                 """)
 
     def links(self):
@@ -858,6 +938,13 @@ class Home(unittest.TestCase):
             onMinimize = w => { if (w === home) locked.hidden = false };
             launch();
             expect(editor.active && !shown, 'launcher took focus before the visible locker');
+            locked.hidden = true;
+            const nativeLock = plasmaLocker({hidden:true});
+            home.minimized = true;
+            onMinimize = w => { if (w === home) nativeLock.hidden = false };
+            launch();
+            expect(editor.active && !shown, 'launcher missed native locker before focus');
+            nativeLock.hidden = true;
             home.minimized = true;
             locked.hidden = true;
             onMinimize = w => {
