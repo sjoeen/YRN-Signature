@@ -306,9 +306,10 @@ class Browser(QWidget):
     def minimumSizeHint(self):
         return QSize(180,108)
 
-    def __init__(self,api):
+    def __init__(self,api,*,default_app='System default'):
         super().__init__()
         self.api=api
+        self.default_app=default_app
         self.setStyleSheet(STYLE)
         self.setMinimumSize(0,0)
         self.sky=horizon()
@@ -524,7 +525,8 @@ class Browser(QWidget):
             self.visits=[url]+[x for x in self.visits if x!=url][:17]
             self.api.set('horizon.visits',list(self.visits))
             self.sizeContents()
-        self.api.rpc('web',{'url':url,'app':self.prefs.get('browser','System default')},done)
+        app=self.prefs.get('browser') or self.default_app
+        self.api.rpc('web',{'url':url,'app':app if app in BROWSERS else 'System default'},done)
 
     def history(self):
         d,box=dialog(self,'Recent sites',440,380)

@@ -33,7 +33,8 @@ def create(api):
         from brave_tile import BraveTile
         return BraveTile(api)
     if choice not in ('Built-in tabs','Ion tabs'):
-        return Browser(api)
+        # Keep the chosen browser even when KWin cannot fit its window.
+        return Browser(api,default_app=choice)
     try:
         return Tabs(api)
     except (ImportError, OSError):

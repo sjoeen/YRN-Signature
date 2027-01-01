@@ -131,6 +131,31 @@ class BraveTiles(TestCase):
         self.api.rpc.assert_not_called()
         self.links.bind.assert_not_called()
 
+    def test_external_target_without_window_links_or_webengine(self):
+        self.links.live = False
+        base = self.api.get('Browser').copy()
+        del base['browser']
+        for saved, installed, expected in [(None, True, 'Brave'), ('Firefox', True, 'Firefox'),
+                                           ('System default', True, 'System default'),
+                                           ('Built-in tabs', True, 'System default'),
+                                           (None, False, 'System default')]:
+            with self.subTest(saved=saved, installed=installed), patch.object(backend, 'DEV', False), \
+                    patch.object(browser_tabs, 'engine_available', return_value=False):
+                self.host.remove('Browser')
+                flush()
+                self.api.rpc.reset_mock()
+                self.available.return_value = installed
+                prefs = dict(base, browser=saved) if saved else base
+                self.api.data['Browser'] = prefs.copy()
+                tile = self.open_browser()
+                self.assertIs(type(tile), Browser)
+                self.api.rpc.assert_not_called()
+                tile.q.setText('boat trips')
+                QTest.keyClick(tile.q, Qt.Key.Key_Return)
+                self.api.rpc.assert_called_once_with('web', dict(app=expected, url=SEARCH), ANY)
+                self.assertEqual(self.api.get('Browser'), prefs)
+        self.links.bind.assert_not_called()
+
     def test_settings_and_tile_share_the_default_and_preserve_user_choices(self):
         prefs = self.api.data['Browser']
         del prefs['browser']
