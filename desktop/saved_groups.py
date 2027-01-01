@@ -45,6 +45,7 @@ def save_group(body):
 
 def _available(host):
     joined={wid for key in host.linked for wid in host.tiles[key].body.members}
+    joined.update(host.browser_windows())
     return {w['id']:w for w in host.links.windows
             if w['id'] not in joined and host.links._known(w['id'])}
 

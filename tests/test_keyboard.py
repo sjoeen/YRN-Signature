@@ -4,6 +4,7 @@ sys.path.insert(0,str(Path('desktop').resolve()))
 from common import *
 import desktop,window_links,saved_groups
 from saved_groups import *
+from workspace import DEFAULTS,workspace_shortcuts
 from PyQt6.QtTest import QTest
 out=Path('work').resolve()
 assert Path.home().parent==out
@@ -67,7 +68,74 @@ def tabto(target):
    return
   key(app.focusWidget() or c,Qt.Key.Key_Tab)
  raise AssertionError(('Failed to tab to',target.accessibleName(),target.focusPolicy()))
+def check_shortcuts():
+ controls,hide,old='Ctrl+Alt+C','Ctrl+Shift+Space','Ctrl+Alt+Space'
+ assert DEFAULTS['Controls']==controls and DEFAULTS['Hide widgets']==hide
+ previous=dict(DEFAULTS,Controls=old,Apps='Ctrl+Shift+Q')
+ assert workspace_shortcuts({'ionKeys':previous})==dict(DEFAULTS,Apps='Ctrl+Shift+Q')
+ assert previous['Controls']==old
+ for saved in (None,[],{'Controls':None},{'Controls':hide},{'Controls':old},{'Hide widgets':hide}):
+  assert workspace_shortcuts({'ionKeys':saved})==DEFAULTS
+ # Broken or partial maps must not let Apps take over Hide widgets. Falling
+ # back to Ctrl+K can itself conflict with another saved shortcut.
+ for saved in ({'Apps':hide},{'Apps':hide.lower(),'Sidebar':'Ctrl+K'},
+               {'Hide widgets':DEFAULTS['Sidebar']}):
+  assert workspace_shortcuts({'ionKeys':saved})==DEFAULTS
+ repeated={'Apps':'Ctrl+U','Sidebar':'Ctrl+U','Layouts':'Ctrl+Y'}
+ assert workspace_shortcuts({'ionKeys':repeated})==dict(DEFAULTS,Apps='Ctrl+U',Layouts='Ctrl+Y')
+ # A complete rotation of keys is a valid customization, including an
+ # explicitly chosen legacy Controls key in the current settings format.
+ rotated=dict(DEFAULTS,Apps=hide,Sidebar='Ctrl+K',Controls=old)
+ rotated['Hide widgets']=DEFAULTS['Sidebar']
+ assert workspace_shortcuts({'ionKeys':rotated,'ionKeysVersion':2})==rotated
+ assert workspace_shortcuts({'ionKeys':rotated})==dict(rotated,Controls=controls)
+ for saved,expected in [
+    ({'Controls':'Ctrl+Shift+U'},'Ctrl+Shift+U'),
+    ({'Controls':'Ctrl+U','Hide widgets':'Ctrl+U'},controls),
+    ({'Apps':controls},old),
+    ({'Apps':controls,'Controls':old},old),
+    ({'Hide widgets':controls,'Controls':controls},old),
+    ({'Apps':controls,'Sidebar':old},None)]:
+  keys=workspace_shortcuts({'ionKeys':saved})
+  assert len(set(keys.values()))==len(DEFAULTS),keys
+  if expected:assert keys['Controls']==expected,keys
+  for action,value in saved.items():
+   if action!='Controls':assert keys[action]==value
+ def press(sequence,target=h):
+  target.setFocus();QTest.keySequence(target,QKeySequence(sequence));wait()
+ press(controls);assert c.isVisible() and c.page=='Controls' and not h.clean
+ press(old,c.tabs['Apps']);assert c.page=='Controls'
+ press('Meta+Space',c.tabs['Apps']);assert not c.isVisible()
+ desk=next(b for b in h.buttons if b.name=='desk')
+ for target in (h,desk,h.indicator):
+  press(old,target);assert not c.isVisible() and not h.clean
+ press(hide,h.indicator);assert h.clean and not c.isVisible()
+ press(old,h.restore);assert h.clean and not c.isVisible()
+ press('Space',h.restore);assert not h.clean
+ press('Space',desk);assert h.clean
+ press(hide,desk);assert not h.clean and not c.isVisible()
+ press('Meta+Space',desk);assert c.isVisible() and c.page=='Controls'
+ press('Esc',c.tabs['Controls']);assert not c.isVisible()
+ def button(text):
+  return next(b for b in h.panel.findChildren(QPushButton) if b.text()==text)
+ h.shortcut_panel();wait()
+ fields={f.accessibleName():f for f in h.panel.findChildren(QKeySequenceEdit)}
+ assert fields['Controls'].keySequence()==QKeySequence(controls)
+ assert fields['Hide widgets'].keySequence()==QKeySequence(hide)
+ press(old,button('Save'));assert h.panel and not c.isVisible()
+ press(hide,fields['Controls']);assert not h.clean and h.panel
+ click(button('Save'));assert h.panel and h.shortcuts['Controls']==controls
+ press(old,fields['Controls']);assert fields['Controls'].keySequence()==QKeySequence(old)
+ click(button('Save'));api.save()
+ assert workspace_shortcuts(Api(Path.home()))['Controls']==old
+ press(old,h.indicator);assert c.isVisible() and c.page=='Controls'
+ press('Esc',c.tabs['Controls']);assert not c.isVisible()
+ h.shortcut_panel();wait()
+ click(button('Defaults'));click(button('Save'))
+ assert h.shortcuts==DEFAULTS
+ print('PASS separate Controls and Hide widgets keys, saved overrides and legacy defaults')
 start()
+check_shortcuts()
 h.resize(352,488);wait(250)
 w=[rec(31),rec(32),rec(33),rec(34,'dolphin')]
 l._set(w)

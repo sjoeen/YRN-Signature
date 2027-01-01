@@ -114,6 +114,7 @@ class Horizon(Browser):
         self.q.setObjectName('query')
         self.q.setPlaceholderText('Search the web')
         self.q.setAccessibleName('Search the web')
+        self.attach_suggestions(self.q,api,lambda url:self.visit(url),self.search)
         self.q.returnPressed.connect(self.submit)
         self._slash=key(self,'/',self.focusQuery)
         self.q.installEventFilter(self)

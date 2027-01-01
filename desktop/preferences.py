@@ -92,6 +92,21 @@ class Switch(QAbstractButton):
         p.drawEllipse(QPointF(15+t*18,15),7.6,7.6)
 
 
+class SuggestionSwitch(Switch):
+    """Reflect opt-in from the Horizon menu even while Settings stays open."""
+    def __init__(self,api,save):
+        super().__init__(api,'Online search suggestions',api.get('Browser',{}).get('onlineSuggestions') is True,save)
+        self.setAccessibleDescription('Horizon sends typed searches to your selected search engine before you press Enter.')
+        api.changed.connect(self.refresh)
+
+    def refresh(self,key):
+        if key!='Browser':return
+        enabled=self.api.get('Browser',{}).get('onlineSuggestions') is True
+        if enabled!=self.isChecked():
+            with QSignalBlocker(self):self.setChecked(enabled)
+            self.slide(enabled)
+
+
 class Jump(QPushButton):
     def __init__(self,text,fn,icon=None,system=False):
         super().__init__(text.replace('&','&&'))
@@ -610,7 +625,7 @@ class Preferences(QWidget):
                'Accessibility':'motion animation effects transition replay reduced',
                'Personalization':'theme background clean start wallpaper purple panels pins layout free startup',
                'Apps':'app switches pins startup',
-               'Browser':'website links shortcuts search engine default browser brave google duckduckgo suggestions horizon clock history',
+               'Browser':'website links shortcuts search engine default browser brave google duckduckgo online suggestions autocomplete horizon clock history',
                'GitHub':'workbench repository github folder private editor projects',
                'J.A.R.V.I.S':'jarvis chat voice assistant codex claude microphone',
                'Spotify':'music tempo bpm vinyl record can snow',
@@ -936,20 +951,24 @@ class Preferences(QWidget):
         prefs=self.api.get('Browser',{})
         def select(title,field,values,default):
             return self.choice(title,values,prefs.get(field,default),lambda v:self.pref('Browser',field,v))
-        default='System default' if backend.DEV else 'Built-in tabs'
+        default=backend.default_browser()
         if prefs.get('browser')=='Ion tabs':prefs=dict(prefs,browser='Built-in tabs')
         embedded=prefs.get('browser',default)=='Built-in tabs'
         chooser=select('Browser','browser',('Built-in tabs',)+BROWSERS,default)
         if not backend.DEV and not backend.WIN:
             for name,program in backend.BROWSERS.items():
                 idx=chooser.findText(name)
-                if idx>=0 and not backend.binary(program,name.lower()):
+                if idx>=0 and not backend.browser_available(name):
                     item=chooser.model().item(idx)
                     item.setEnabled(False)
                     item.setToolTip(name+' is unavailable on PATH.')
         select('Page colors in built-in tabs','scheme',('Dark','System'),'Dark')
+        select('Fullscreen video in Brave and built-in tabs','videoFullscreen',('Fill widget','Fill display'),'Fill widget')
+        self.card('Brave','Horizon opens a new Brave window and fits it to the widget on KDE. The browser runs with its own profile and Shields.')
         self.card('Built-in tabs','Reopen the Browser widget after changing the browser. Built-in tabs use a separate local Chromium profile.')
         select('Search engine','engine',ENGINES,'Brave')
+        suggestions=SuggestionSwitch(self.api,lambda v:self.pref('Browser','onlineSuggestions',v))
+        self.card(suggestions.accessibleName(),suggestions.accessibleDescription(),suggestions)
         self.section('Suggested sites')
         if embedded:
             self.card('New tab shortcuts','Edit these links to replace Files, Notes, Calendar and Focus. Remove all links to restore the four widgets.')

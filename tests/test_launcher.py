@@ -502,5 +502,41 @@ with tempfile.TemporaryDirectory() as tmp:
     QTest.keyClick(view, Qt.Key.Key_Return)
     assert not host.panel and actions[before:] == [dict(action='launch', value=demos[first + 2][0])]
 
+    # A six-widget layout can already have a Today while another Today draft
+    # is parked. Apps must still be able to uncover the copy on this board.
+    host.resize(1150, 740)
+    host.dismiss_all()
+    host.open('Today', True)
+    host.duplicate('Today')
+    draft = host.tiles['Today#2'].body.input
+    draft.setText('Parked task')
+    full = ['Today', 'Focus'] + [f'Focus#{i}' for i in range(2, 6)]
+    api.set('layouts', [dict(name='Full', board=full)])
+    host.layouts()
+    host.panel.cards[0].click()
+    host.expand('Focus')
+    field, ready = open_apps(keyboard=True)
+    ready(catalog, '')
+    field.setText('Today')
+    QTest.keyClick(field, Qt.Key.Key_Return)
+    assert not host.panel and host.board == full and host.tiles['Today'].isVisible()
+    assert 'Today#2' in host.parked and not draft.isVisible()
+
+    # With only a parked copy left there really must be a free slot.
+    host.remove('Today')
+    host.duplicate('Focus')
+    field, ready = open_apps()
+    ready(catalog, '')
+    field.setText('Today')
+    QTest.keyClick(field, Qt.Key.Key_Return)
+    assert host.panel and 'Six widgets' in host.status.text() and not draft.isVisible()
+    host.close_panel()
+    host.remove('Focus#6')
+    field, ready = open_apps()
+    ready(catalog, '')
+    field.setText('Today')
+    QTest.keyClick(field, Qt.Key.Key_Return)
+    assert not host.panel and draft.isVisible() and draft.text() == 'Parked task'
+    assert not host.parked and len(host.board) == 6
     host.close()
     print('PASS sidebar and Ctrl+K, Gio overrides, labels, icons, stale replies, errors, resize and keyboard launch')

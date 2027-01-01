@@ -4,9 +4,46 @@ from window_links import WindowLinks
 
 DEFAULTS={'Apps':'Ctrl+K','Hide widgets':'Ctrl+Shift+Space','Sidebar':'Ctrl+Alt+S',
           'Duplicate widget':'Ctrl+Alt+D','Next widget':'Alt+Right','Previous widget':'Alt+Left',
-          'Layouts':'Ctrl+Alt+L','Controls':'Ctrl+Alt+Space'}
+          'Layouts':'Ctrl+Alt+L','Controls':'Ctrl+Alt+C'}
 # Avoid collisions with browser navigation and text-editing commands.
 DEFAULTS.update({'Next widget':'Ctrl+Alt+Right','Previous widget':'Ctrl+Alt+Left'})
+_OLD_CONTROLS='Ctrl+Alt+Space'
+_RESERVED={'Meta+Space',*(f'Alt+{i}' for i in range(1,10))}
+
+
+def shortcut_text(seq):
+    if seq.count()!=1 or not seq[0].keyboardModifiers() & (MOD.ControlModifier|MOD.AltModifier|MOD.MetaModifier):
+        return ''
+    return seq.toString(QKeySequence.SequenceFormat.PortableText)
+
+
+def workspace_shortcuts(api):
+    keys=dict(DEFAULTS)
+    saved=api.get('ionKeys')
+    if not isinstance(saved,dict):return keys
+    for name,value in saved.items():
+        if name not in keys or not isinstance(value,str):continue
+        key=shortcut_text(QKeySequence(value))
+        if key and key not in _RESERVED:keys[name]=key
+
+    # Older editors saved the entire list, including unchanged defaults.
+    controls=keys.pop('Controls')
+    if controls==_OLD_CONTROLS and api.get('ionKeysVersion',1)==1:
+        controls=DEFAULTS['Controls']
+    # Partial settings can shadow a default. Keep its owner, breaking ties
+    # between custom bindings in editor order. Each reset can expose another
+    # conflict, but always removes one override and leaves valid swaps alone.
+    while len(set(keys.values()))<len(keys):
+        values=list(keys.values())
+        for name,key in reversed(keys.items()):
+            if key!=DEFAULTS[name] and values.count(key)>1:
+                keys[name]=DEFAULTS[name]
+                break
+    # Keep other assignments, including Hide widgets, ahead of Controls.
+    # If both bindings are taken, at least one displaced default is free.
+    choices=(controls,DEFAULTS['Controls'],_OLD_CONTROLS,*DEFAULTS.values())
+    keys['Controls']=next(key for key in choices if key not in keys.values())
+    return keys
 
 
 def kind(key):
@@ -39,11 +76,12 @@ class Workspace:
         self.unpinned=[]
         self.railPage=0
         self.signatures=None
+        self._active_window=None
         self.links.changed.connect(self.window_list)
+        self.links.changed.connect(self._browser_activation)
         self.current=''
         self.railHidden=bool(self.api.get('railHidden',False))
-        self.shortcuts=dict(DEFAULTS)
-        self.shortcuts.update({k:v for k,v in self.api.get('ionKeys',{}).items() if k in DEFAULTS})
+        self.shortcuts=workspace_shortcuts(self.api)
 
     def add_group_controls(self,center):
         if not self.links.live:
@@ -58,19 +96,44 @@ class Workspace:
         center.box.addWidget(center.group_panel)
         center.groups_button.toggled.connect(center.group_panel.toggle)
 
+    def browser_windows(self):
+        """Map native IDs to the Browser tiles that still own their binding."""
+        result={}
+        for key,tile in self.tiles.items():
+            if kind(key)!='Browser':continue
+            wid=getattr(tile.body,'window_id',None)
+            if wid and self.links.bound_id(tile.body)==wid:result[wid]=key
+        return result
+
+    def _browser_activation(self):
+        # Alt+Tab can restore the native client while its tile is minimized.
+        # A title change or a rail rebuild must never undo a minimization.
+        active=next((w['id'] for w in self.links.windows if w['active'] and not w['minimized']),None)
+        if active==self._active_window:return
+        self._active_window=active
+        key=self.browser_windows().get(active)
+        if not key:return
+        if key in self.minimized or self.clean or (self.full and self.full!=key):
+            self.switch_to(key,focus=False)
+        else:
+            self.current=key
+            self.tiles[key].raise_()
+
     def window_list(self):
         grouped={}
         used=set()
+        browsers=self.browser_windows()
         unpinned=list(dict.fromkeys(kind(k) for k in self.all_widgets
             if kind(k) in APPS and kind(k) not in self.pins and kind(k)!='Performance'))
         for pin in self.pins+unpinned:
-            matches=[w for w in self.links.for_app(pin) if w['id'] not in used]
+            matches=[w for w in self.links.for_app(pin) if w['id'] not in used
+                     and (pin=='Browser' or w['id'] not in browsers)]
             if matches:
                 grouped[pin]=matches
                 used.update(w['id'] for w in matches)
         for w in self.links.windows:
             if w['id'] in used:continue
-            key='@'+(w['desktop'] or w['app'])
+            key='Browser' if w['id'] in browsers else '@'+(w['desktop'] or w['app'])
             grouped.setdefault(key,[]).append(w)
         self.groups=grouped
         extras=[k for k in grouped if k.startswith('@')]
@@ -114,6 +177,10 @@ class Workspace:
 
     def present_window(self,wid):
         if not self.links._known(wid):return False
+        key=self.browser_windows().get(wid)
+        if key:
+            self.switch_to(key)
+            return True
         for key in self.linked:
             body=self.tiles[key].body
             if wid in body.members:
@@ -129,7 +196,7 @@ class Workspace:
         if self.center.isVisible():self.center.dismiss()
         if record['id'] not in {w['id'] for w in self.links.windows}:
             self.toast('That window is no longer available.');return
-        if any(record['id'] in self.tiles[k].body.members for k in self.linked):
+        if record['id'] in self.browser_windows() or any(record['id'] in self.tiles[k].body.members for k in self.linked):
             self.present_window(record['id']);return
         if self.linked and not separate:
             key=next((k for k in (target,self.current) if k in self.linked),next(iter(self.linked)))
@@ -174,18 +241,21 @@ class Workspace:
         self.api.rpc('externalTab',dict(wid=wid,step=step),done)
 
     def rail_menu(self,name,pos):
+        from stories import rail_items
         menu=QMenu(self)
         if name in APPS:
             menu.addAction('Open '+name,lambda:self.open(name))
         if name in TILES:
             menu.addAction('New '+name+' widget',lambda:self.duplicate(name))
-        for key in self.all_widgets:
-            if kind(key)==name:
-                title=('Restore ' if key in self.minimized else '')+caption(key)
-                menu.addAction(title,lambda checked=False,k=key:self.switch_to(k))
-        for w in self.groups.get(name,[]):
+        group,keys,browsers=rail_items(self,name)
+        for key in keys:
+            title=('Restore ' if key in self.minimized else '')+caption(key)
+            menu.addAction(title,lambda checked=False,k=key:self.switch_to(k))
+        for w in group:
             menu.addSeparator()
-            menu.addAction(self.links.icon(w),w['title'][:65].replace('&','&&'),lambda checked=False,i=w['id']:self.present_window(i))
+            key=browsers.get(w['id'])
+            title=('Restore ' if key and key in self.minimized else '')+w['title'][:65].replace('&','&&')
+            menu.addAction(self.links.icon(w),title,lambda checked=False,i=w['id']:self.present_window(i))
             tabs=menu.addMenu('Switch app tab')
             tabs.addAction('Previous tab',lambda checked=False,i=w['id']:self.external_tab(i,-1))
             tabs.addAction('Next tab',lambda checked=False,i=w['id']:self.external_tab(i,1))
@@ -201,21 +271,30 @@ class Workspace:
         windows=self.groups.get(group,[])
         if len(windows)==1:
             wid=windows[0]['id']
-            if not windows[0]['active'] and any(wid in self.tiles[k].body.members for k in self.linked):
+            key=self.browser_windows().get(wid)
+            if key:
+                if windows[0]['active'] and self.tiles[key].isVisible():self.minimize(key)
+                else:self.present_window(wid)
+            elif not windows[0]['active'] and any(wid in self.tiles[k].body.members for k in self.linked):
                 self.present_window(wid)
             else:self.links.toggle(wid)
         elif windows:self.rail_menu(group,point)
         else:return False
         return True
 
-    def switch_to(self,key):
+    def switch_to(self,key,*,focus=True):
         if key not in self.tiles or not self.resume_parked(key):return
-        self.close_panel()
+        # An observed KWin activation must leave an open editor intact.
+        if focus:self.close_panel()
         self.minimized.discard(key)
         self.clean=False
         if self.full:self.full=key
         self.current=key
-        self.arrange(True)
+        self.arrange(animated=focus)
+        if not focus:
+            # KWin has already activated this client. Never request focus back.
+            self.tiles[key].raise_()
+            return
         self.focus_tile(key)
         if key in self.linked:self.present_window(self.linked[key]['id'])
 
@@ -223,6 +302,7 @@ class Workspace:
         # Keep typing and header actions on the copy now in front.
         self.tiles[key].raise_()
         target=self.tiles[key].body
+        if hasattr(target,'focus_browser') and target.focus_browser():return
         field=next((w for w in target.findChildren(QLineEdit) if w.isVisible() and w.isEnabled() and not w.isReadOnly()),None)
         (field or target).setFocus()
 
@@ -267,15 +347,15 @@ class Workspace:
         def save():
             values={}
             for k,w in fields.items():
-                seq=w.keySequence()
-                v=seq.toString(QKeySequence.SequenceFormat.PortableText)
-                if not v or not seq[0].keyboardModifiers() & (MOD.ControlModifier|MOD.AltModifier|MOD.MetaModifier):
+                v=shortcut_text(w.keySequence())
+                if not v:
                     self.toast('Use Ctrl, Alt or Meta with a key for '+k+'.');return
-                if v in values.values() or v in ['Alt+'+str(i) for i in range(1,10)] or v=='Meta+Space':
+                if v in values.values() or v in _RESERVED:
                     self.toast('Already assigned   ·   '+v);return
                 values[k]=v
             self.shortcuts=values
             self.api.set('ionKeys',values)
+            self.api.set('ionKeysVersion',2)
             self.redraw_rail();self.close_panel();self.toast('Shortcuts saved')
         row(box,simple('Defaults',reset),simple('KDE shortcuts',self.global_keys),None,
             simple('Cancel',self.close_panel),simple('Save',save,primary=True))

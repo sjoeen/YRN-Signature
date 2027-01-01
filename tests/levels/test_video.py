@@ -25,6 +25,7 @@ with TemporaryDirectory(dir=Path(__file__).resolve().parent) as home:
         def __init__(self):
             QWidget.__init__(self)
             self.video=None
+            self.api={'Browser':{'videoFullscreen':'Fill display'}}
             self.web=SimpleNamespace(QWebEnginePage=SimpleNamespace(WebAction=SimpleNamespace(ExitFullScreen=1)))
             self.tabs=QTabBar()
             self.stack=QStackedWidget()

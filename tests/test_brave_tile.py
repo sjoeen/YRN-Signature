@@ -1,0 +1,592 @@
+"""Drive the Browser widgets with synthetic KWin updates and no real browser."""
+import json
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from unittest import TestCase, main
+from unittest.mock import ANY, Mock, call, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'desktop'))
+os.environ.update(QT_QPA_PLATFORM='offscreen', DBUS_SESSION_BUS_ADDRESS='unix:path=/nonexistent',
+                  DBUS_SYSTEM_BUS_ADDRESS='unix:path=/nonexistent')
+os.environ.pop('ION_LIVE', None)
+
+from PyQt6 import sip
+from PyQt6.QtCore import QEvent, Qt
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QComboBox, QPushButton
+from common import Api, STYLE, backend
+from brave_tile import BraveTile
+from desktop import Desktop
+from personal import Browser, ENGINES
+from preferences import Preferences
+from stories import present, stories
+import browser_tabs
+import window_links
+
+assert backend.DEV, 'Run with --test to disable live services'
+app = QApplication(['Brave tile'])
+app.setStyle('Fusion')
+app.setStyleSheet(STYLE)
+GUIDE = 'https://guide.example.org'
+SEARCH = ENGINES['Google'] + 'boat%20trips'
+
+
+def flush():
+    app.processEvents()
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+
+
+def window(number, **changes):
+    return dict({'id': f'0_{{00000000-1111-2222-3333-{number:012d}}}', 'title': 'Private page',
+                 'desktop': 'brave-browser.desktop', 'wmclass': 'Brave-browser', 'icon': 'brave-browser',
+                 'app': 'Brave', 'active': True, 'minimized': False}, **changes)
+
+
+class BraveTiles(TestCase):
+    def setUp(self):
+        self.enterContext(patch('subprocess.Popen', side_effect=AssertionError('Unexpected process')))
+        self.script = self.enterContext(patch.object(window_links, '_script'))
+        self.enterContext(patch.object(window_links, '_catalog', return_value={}))
+        self.available = self.enterContext(patch.object(backend, 'browser_available', return_value=True))
+        self.enterContext(patch.object(browser_tabs, 'engine_available', return_value=True))
+        self.load = self.enterContext(patch.object(browser_tabs, 'load_engine'))
+        self.api = Api(Path(self.enterContext(TemporaryDirectory())))
+        self.api.data.update(board=[], pins=['Browser'], motion=False,
+                             Browser=dict(browser='Brave', engine='Google', onlineSuggestions=False,
+                                          sites=[['Guide', GUIDE]]))
+        self.api.rpc = Mock()
+        self.host = Desktop(self.api)
+        self.host.indicator.busy = True
+        self.host.poll.stop()
+        self.host.toast = Mock()
+        self.host.resize(1180, 760)
+        self.host.show()
+        self.host.activateWindow()
+        flush()
+        # Keep WindowLinks' real matching, binding, fit and park bookkeeping.
+        # It was constructed offline and has no D-Bus connection.
+        self.links = self.host.links
+        self.assertFalse(self.links.live)
+        self.links.live = True
+        self.links._watching = True
+        self.queue_status()
+        self.assertEqual(self.links.snapshot_ids(), set())
+        self.links._move = Mock(return_value=True)
+        self.links.bind = Mock(wraps=self.links.bind)
+        self.links.request_close = Mock(return_value=True)
+
+    def tearDown(self):
+        self.links.live = False
+        self.host.close()
+        self.host.deleteLater()
+        flush()
+        self.api.saver.stop()
+        self.script.assert_not_called()
+        self.load.assert_not_called()
+
+    def open_browser(self):
+        self.host.open('Browser', True)
+        flush()
+        return self.host.tiles['Browser'].body
+
+    def search(self, tile):
+        tile.q.setFocus()
+        tile.q.setText('boat trips')
+        QTest.keyClick(tile.q, Qt.Key.Key_Return)
+        self.api.rpc.assert_called_once_with('web', dict(app='Brave', new_window=True, url=SEARCH), ANY)
+        self.assertTrue(tile.pending.isActive())
+        return self.api.rpc.call_args.args[2]
+
+    def expire(self, timer):
+        self.assertTrue(timer.isActive())
+        timer.stop()
+        timer.timeout.emit()
+
+    def queue_status(self, *windows):
+        self.links._receive(json.dumps([
+            [w['id'], w['title'], w['desktop'], w['wmclass'], w['active'], w['minimized'],
+             w.get('normal', True), w.get('tucked', False)]
+            for w in windows]))
+
+    def attach(self, tile, new):
+        self.search(tile)(True, '')
+        self.links._set([dict(w, active=False) for w in self.links.windows] + [new])
+        self.expire(tile.settle)
+        self.assertEqual(self.links.bound_id(tile), new['id'])
+        self.assertFalse(tile.pending.isActive())
+
+    def test_explicit_browser_choices_and_offline_fallback(self):
+        for live, name, cls in [(True, 'Brave', BraveTile), (False, 'Brave', Browser),
+                                (True, 'System default', Browser), (True, 'Firefox', Browser),
+                                (True, 'Built-in tabs', browser_tabs.Tabs), (True, 'Ion tabs', browser_tabs.Tabs)]:
+            with self.subTest(live=live, browser=name):
+                self.links.live = live
+                self.api.data['Browser']['browser'] = name
+                self.assertIs(type(self.open_browser()), cls)
+                self.host.remove('Browser')
+                flush()
+        self.api.rpc.assert_not_called()
+        self.links.bind.assert_not_called()
+
+    def test_settings_and_tile_share_the_default_and_preserve_user_choices(self):
+        prefs = self.api.data['Browser']
+        del prefs['browser']
+        for dev, installed, name, cls in [(True, True, 'System default', Browser),
+                                          (False, False, 'Built-in tabs', browser_tabs.Tabs),
+                                          (False, True, 'Brave', BraveTile)]:
+            with self.subTest(dev=dev, installed=installed), patch.object(backend, 'DEV', dev):
+                self.available.return_value = installed
+                settings = Preferences('Browser', self.api)
+                self.addCleanup(sip.delete, settings)
+                chooser, = [w for w in settings.findChildren(QComboBox) if w.accessibleName() == 'Browser']
+                self.assertEqual(chooser.currentText(), name)
+                self.assertEqual(chooser.model().item(chooser.findText('Brave')).isEnabled(), installed)
+                self.assertIs(type(self.open_browser()), cls)
+                self.assertNotIn('browser', self.api.get('Browser'))
+                self.host.remove('Browser')
+                flush()
+        chooser.setCurrentText('Firefox')
+        self.assertEqual(self.api.get('Browser'), dict(prefs, browser='Firefox'))
+        self.assertIs(type(self.open_browser()), Browser)
+        self.api.rpc.assert_not_called()
+
+    def test_search_only_fits_a_new_active_brave_window(self):
+        previous = window(1)
+        other = window(2, desktop='firefox.desktop', wmclass='firefox', app='Brave', title='Brave Search')
+        self.links._set([dict(previous, desktop='', wmclass='', app='Loading')])
+        tile = self.open_browser()
+        self.api.rpc.assert_not_called()
+        done = self.search(tile)
+        self.assertFalse(self.api.get('horizon.visits'))
+        done(True, '')
+        self.links._set([dict(previous, title='New tab')])
+        self.links._set([dict(previous, active=False), other])
+        self.links._set([dict(previous, active=False), window(4, normal=False)])
+        new = window(3, desktop='com.brave.Browser.desktop', wmclass='chromium', app='Browser')
+        self.links._set([previous, dict(new, active=False)])
+        self.expire(tile.settle)
+        self.links._set([dict(previous, active=False), dict(new, minimized=True)])
+        self.expire(tile.settle)
+        self.links.bind.assert_not_called()
+        self.links._set([dict(previous, active=False), new])
+        self.links._set([dict(previous, active=False), dict(new, title='Loaded page')])
+        QTest.qWait(350)  # Exercise the real settle and initial-fit timers together.
+        self.links.bind.assert_called_once_with(tile, new['id'])
+        self.assertEqual(self.api.get('horizon.visits'), [SEARCH])
+        self.assertEqual(self.host.board, ['Browser'])
+        self.links._move.assert_called_once_with({new['id']: self.links._box(tile) + [True]})
+        self.api.save()
+        saved = self.api.path.read_text()
+        for private in (previous['id'], new['id'], new['title'], 'Loaded page'):
+            self.assertNotIn(private, saved)
+
+    def test_window_arrives_before_launch_reply(self):
+        tile = self.open_browser()
+        QTest.mouseClick(tile.buttons[0][0], Qt.MouseButton.LeftButton)
+        self.api.rpc.assert_called_once_with('web', dict(app='Brave', new_window=True, url=GUIDE), ANY)
+        self.assertEqual(tile.q.text(), '')
+        self.assertIn('Browser', self.host.live_sessions())
+        new = window(1, desktop='', wmclass='Brave-Browser-Stable')
+        self.links._set([new])
+        self.links.bind.assert_not_called()
+        self.api.rpc.call_args.args[2](True, '')
+        self.expire(tile.settle)
+        self.links.bind.assert_called_once_with(tile, new['id'])
+        self.assertEqual(self.api.get('horizon.visits'), [GUIDE])
+        self.assertIn('Browser', self.host.live_sessions())
+
+    def test_status_queued_before_search_cannot_supply_a_new_window(self):
+        tile = self.open_browser()
+        old, new = window(1), window(2)
+        # KWin has already reported this window, but the UI coalesces status for 50 ms.
+        self.queue_status(old)
+        self.search(tile)(True, '')
+        self.links._update()
+        if tile.settle.isActive():
+            self.expire(tile.settle)
+        self.links.bind.assert_not_called()
+        self.links._set([dict(old, active=False), new])
+        self.expire(tile.settle)
+        self.links.bind.assert_called_once_with(tile, new['id'])
+
+    def test_existing_window_without_a_caption_or_desktop_id_stays_unclaimed(self):
+        tile = self.open_browser()
+        old, new = window(1), window(2)
+        # KWin can report an ID before the client has supplied sidebar metadata.
+        self.queue_status(dict(old, title='', desktop=''))
+        self.search(tile)(True, '')
+        self.queue_status(old)
+        self.expire(self.links._events)
+        if tile.settle.isActive():
+            self.expire(tile.settle)
+        self.links.bind.assert_not_called()
+        self.links._set([dict(old, active=False), new])
+        self.expire(tile.settle)
+        self.host.remove('Browser')
+        self.links.request_close.assert_called_once_with(new['id'])
+
+    def test_initial_fit_does_not_restore_a_window_just_minimized_in_brave(self):
+        tile = self.open_browser()
+        new = window(1)
+        self.attach(tile, new)
+        # The native window can lose focus during the delayed initial fit.
+        self.queue_status(dict(new, active=False, minimized=True),
+                          window(2, desktop='firefox.desktop', wmclass='firefox'))
+        QTest.qWait(130)
+        self.assertNotIn(tile, self.links._pending_fit)
+        self.links._move.assert_not_called()
+        self.assertTrue(tile.focus_browser())
+        self.links._move.assert_called_once_with({new['id']: self.links._box(tile) + [True]})
+
+    def test_second_window_queued_during_settle_prevents_binding(self):
+        tile = self.open_browser()
+        self.search(tile)(True, '')
+        self.links._set([window(1)])
+        self.queue_status(window(1, active=False), window(2))
+        self.expire(tile.settle)
+        self.links._update()
+        self.links.bind.assert_not_called()
+        self.links._move.assert_not_called()
+
+    def test_candidate_that_closed_within_a_status_batch_still_counts(self):
+        tile = self.open_browser()
+        self.search(tile)(True, '')
+        self.queue_status(window(1, active=False), window(2))
+        self.queue_status(window(2))
+        self.links.snapshot_ids()
+        if tile.settle.isActive():
+            self.expire(tile.settle)
+        self.assertFalse(tile.pending.isActive())
+        self.links.bind.assert_not_called()
+        self.host.remove('Browser')
+        self.links.request_close.assert_not_called()
+
+    def test_first_status_has_not_arrived_so_open_separately(self):
+        self.links._latest = ''
+        tile = self.open_browser()
+        tile.visit(GUIDE)
+        self.api.rpc.assert_called_once_with('web', dict(app='Brave', url=GUIDE))
+        self.links._set([window(1)])
+        self.assertFalse(tile.pending.isActive() or tile.settle.isActive())
+        self.links.bind.assert_not_called()
+
+    def test_keyboard_suggestion_opens_once_and_hides_the_popup(self):
+        tile = self.open_browser()
+        tile.q.setFocus()
+        QTest.keyClicks(tile.q, 'guid')
+        popup = tile.q.suggestions.popup
+        self.assertTrue(popup.isVisible())
+        QTest.keyClick(tile.q, Qt.Key.Key_Down)
+        QTest.keyClick(tile.q, Qt.Key.Key_Return)
+        self.api.rpc.assert_called_once_with('web', dict(app='Brave', new_window=True, url=GUIDE), ANY)
+        self.assertFalse(popup.isVisible())
+        self.api.rpc.call_args.args[2](True, '')
+        self.links._set([window(1)])
+        self.assertTrue(tile.settle.isActive())
+        self.host.hide_tiles()
+        self.host.hide_tiles()
+        self.assertFalse(tile.pending.isActive() or tile.settle.isActive())
+        self.links.bind.assert_not_called()
+
+    def test_two_new_brave_windows_stay_unclaimed_even_if_one_closes(self):
+        for early_reply in (True, False):
+            with self.subTest(early_reply=early_reply):
+                self.links._set([])
+                self.api.rpc.reset_mock()
+                tile = self.open_browser()
+                done = self.search(tile)
+                if early_reply:
+                    done(True, '')
+                self.links._set([window(1)])
+                self.links._set([window(1, active=False), window(2)])
+                self.links._set([window(2)])
+                if not early_reply:
+                    done(True, '')
+                self.links.bind.assert_not_called()
+                self.links._move.assert_not_called()
+                self.assertFalse(tile.pending.isActive())
+                self.host.remove('Browser')
+                self.links.request_close.assert_not_called()
+
+    def test_manual_join_wins_during_the_settle_interval(self):
+        tile = self.open_browser()
+        self.search(tile)(True, '')
+        new = window(1)
+        self.links._set([new])
+        self.host.join_window(new)
+        other = self.host.tiles['Window'].body
+        self.expire(tile.settle)
+        self.assertIsNone(self.links.bound_id(tile))
+        self.assertEqual(self.links.bound_id(other), new['id'])
+        self.host.remove('Browser')
+        self.links.request_close.assert_not_called()
+
+    def test_failed_launch_keeps_history_and_allows_a_retry(self):
+        self.api.data['horizon.visits'] = [GUIDE]
+        tile = self.open_browser()
+        done = self.search(tile)
+        self.links._set([window(1)])
+        done(None, 'Brave is unavailable')
+        self.host.toast.assert_called_once_with('Brave is unavailable')
+        self.assertEqual(self.api.get('horizon.visits'), [GUIDE])
+        self.assertFalse(tile.pending.isActive())
+        self.links.bind.assert_not_called()
+        self.api.rpc.reset_mock()
+        self.attach(tile, window(2))
+        self.assertEqual(self.api.get('horizon.visits'), [SEARCH, GUIDE])
+
+    def test_failure_after_the_launching_tile_is_gone_allows_immediate_retry(self):
+        first = self.open_browser()
+        self.host.duplicate('Browser')
+        second = self.host.tiles['Browser#2'].body
+        done = self.search(first)
+        self.host.remove('Browser')
+        flush()
+        self.assertTrue(sip.isdeleted(first))
+        self.api.rpc.reset_mock()
+        second.visit(GUIDE)
+        self.api.rpc.assert_not_called()
+        done(None, 'Brave is unavailable')
+        self.assertFalse(self.api.get('horizon.visits'))
+        self.attach(second, window(2))
+
+    def test_late_failure_cannot_release_another_launch(self):
+        first = self.open_browser()
+        self.host.duplicate('Browser')
+        second = self.host.tiles['Browser#2'].body
+        done = self.search(first)
+        self.host.minimize('Browser')
+        self.links._set([window(1)])
+        self.host.switch_to('Browser')
+        self.api.rpc.reset_mock()
+        self.search(second)
+        done(None, 'Brave is unavailable')
+        first.visit(GUIDE)
+        self.api.rpc.assert_called_once()
+        self.assertTrue(second.pending.isActive())
+
+    def test_timeout_retires_late_window_and_launch_reply(self):
+        tile = self.open_browser()
+        done = self.search(tile)
+        self.expire(tile.pending)
+        self.assertFalse(tile.pending.isActive())
+        self.links._set([window(1)])
+        done(True, '')
+        self.links.bind.assert_not_called()
+        self.api.rpc.reset_mock()
+        self.attach(tile, window(2))
+
+    def test_hidden_or_closed_pending_tile_never_claims_a_late_window(self):
+        tile = self.open_browser()
+        done = self.search(tile)
+        self.host.hide_tiles()
+        done(True, '')
+        self.links._set([window(1)])
+        self.host.hide_tiles()
+        self.links._set([window(1, title='Updated')])
+        self.links.bind.assert_not_called()
+        self.api.rpc.reset_mock()
+        done = self.search(tile)
+        self.host.remove('Browser')
+        flush()
+        self.assertTrue(sip.isdeleted(tile))
+        done(True, '')
+        self.links._set([window(2)])
+        self.links.bind.assert_not_called()
+        self.links.request_close.assert_not_called()
+
+    def test_minimized_launch_blocks_another_tile_until_its_window_arrives(self):
+        first = self.open_browser()
+        self.host.duplicate('Browser')
+        second = self.host.tiles['Browser#2'].body
+        self.search(first)(True, '')
+        self.host.minimize('Browser')
+        self.api.rpc.reset_mock()
+        second.visit(GUIDE)
+        self.api.rpc.assert_not_called()
+        self.assertFalse(second.pending.isActive())
+        # The first request succeeded but its window was still being created.
+        one, two = window(1), window(2)
+        self.links._set([one])
+        self.links.bind.assert_not_called()
+        self.attach(second, two)
+        self.host.remove('Browser#2')
+        self.links.request_close.assert_called_once_with(two['id'])
+
+    def test_duplicate_tiles_serialize_launches_and_close_only_their_own_window(self):
+        first = self.open_browser()
+        self.host.duplicate('Browser')
+        flush()
+        second = self.host.tiles['Browser#2'].body
+        done = self.search(first)
+        first.visit(GUIDE)
+        second.visit(GUIDE)
+        self.api.rpc.assert_called_once()
+        done(True, '')
+        second.visit(GUIDE)
+        self.api.rpc.assert_called_once()
+        one, two = window(1), window(2)
+        self.links._set([one])
+        self.expire(first.settle)
+        self.assertEqual(self.links.bound_id(first), one['id'])
+        self.assertIsNone(self.links.bound_id(second))
+        self.api.rpc.reset_mock()
+        self.attach(second, two)
+        self.host.remove('Browser#2')
+        flush()
+        self.links.request_close.assert_called_once_with(two['id'])
+        self.assertEqual(self.links.bound_id(first), one['id'])
+        self.assertIsNone(self.links.bound_id(second))
+        self.assertEqual(self.host.board, ['Browser'])
+        # Brave can reject a close prompt. The surviving window remains detached.
+        self.links._set([one, dict(two, active=False)])
+        self.host.close()
+        self.links.request_close.assert_called_once_with(two['id'])
+
+    def test_return_to_brave_and_detach_without_closing(self):
+        tile = self.open_browser()
+        new = window(1)
+        self.attach(tile, new)
+        self.assertFalse(tile.q.isVisible())
+        self.assertTrue(tile.restore_button.isVisible())
+        QTest.mouseClick(tile.restore_button, Qt.MouseButton.LeftButton)
+        self.links._move.assert_called_once_with({new['id']: self.links._box(tile) + [True]})
+        detach, = [w for w in tile.findChildren(QPushButton) if w.text() == 'Detach window']
+        QTest.mouseClick(detach, Qt.MouseButton.LeftButton)
+        self.assertIsNone(self.links.bound_id(tile))
+        self.assertTrue(tile.q.isVisible())
+        self.host.remove('Browser')
+        self.links.request_close.assert_not_called()
+
+    def test_dismiss_all_releases_a_parked_browser_without_closing_it(self):
+        tile = self.open_browser()
+        new = window(1)
+        self.attach(tile, new)
+        self.host.minimize('Browser')
+        self.host.dismiss_all()
+        flush()
+        self.assertTrue(sip.isdeleted(tile))
+        self.assertIsNone(self.links.bound_id(tile))
+        self.assertEqual(self.links._move.call_args_list, [
+            call({new['id']: 'minimize'}), call({new['id']: 'restore'})])
+        self.links.request_close.assert_not_called()
+
+    def test_external_close_returns_to_search_without_claiming_another_window(self):
+        tile = self.open_browser()
+        self.attach(tile, window(1))
+        self.links._set([window(2)])
+        self.assertIsNone(self.links.bound_id(tile))
+        self.assertTrue(tile.q.isVisible() and tile.q.isEnabled())
+        self.api.rpc.reset_mock()
+        self.attach(tile, window(3))
+        self.host.remove('Browser')
+        self.links.request_close.assert_called_once_with(window(3)['id'])
+
+    def test_minimize_and_hide_restore_only_the_window_parked_by_this_tile(self):
+        self.links._set([window(1)])
+        tile = self.open_browser()
+        new = window(2)
+        self.attach(tile, new)
+        self.host.minimize('Browser')
+        self.assertFalse(tile.isVisible())
+        self.host.hide_tiles()
+        self.host.hide_tiles()
+        self.assertFalse(tile.isVisible())
+        items = stories(self.host, 'Browser')
+        self.assertEqual([(i.wid, i.key) for i in items], [(window(1)['id'], ''), (new['id'], 'Browser')])
+        present(self.host, items[1])
+        self.assertTrue(tile.isVisible())
+        self.host.hide_tiles()
+        self.host.hide_tiles()
+        # A minimization initiated in Brave belongs to the user.
+        self.links._set([window(1), dict(new, active=False, minimized=True)])
+        self.host.hide_tiles()
+        self.host.hide_tiles()
+        self.assertEqual(self.links.bound_id(tile), new['id'])
+        minimize = call({new['id']: 'minimize'})
+        restore = call({new['id']: 'restore'})
+        focus = call({new['id']: self.links._box(tile) + [True]})
+        self.assertEqual(self.links._move.call_args_list, [minimize, restore, focus, minimize, restore])
+        self.links.request_close.assert_not_called()
+
+    def test_native_activation_restores_minimized_tile_but_title_change_does_not(self):
+        tile = self.open_browser()
+        new = window(1)
+        self.attach(tile, new)
+        button, = [b for b in self.host.buttons if b.name == 'Browser']
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        self.assertFalse(tile.isVisible())
+        self.links._set([dict(new, title='Loading')])
+        self.assertFalse(tile.isVisible())
+        self.links._set([dict(new, active=False, minimized=True)])
+        self.links._set([new])
+        self.assertTrue(tile.isVisible())
+        self.assertNotIn('Browser', self.host.minimized)
+        self.assertEqual(self.host.current, 'Browser')
+        self.api.rpc.assert_called_once()
+
+    def test_leaving_home_for_another_app_keeps_minimized_browser_parked(self):
+        tile = self.open_browser()
+        new = window(1)
+        editor = window(2, desktop='kate.desktop', wmclass='kate', app='Kate')
+        self.attach(tile, new)
+        # Home tucks the native window before the user minimizes its widget.
+        self.links._set([dict(new, active=False, minimized=True), dict(editor, active=False, minimized=True)])
+        self.host.minimize('Browser')
+        self.links._move.assert_not_called()
+        # Leaving Home restores all previously visible clients, including Brave.
+        self.links._set([dict(new, active=False), editor])
+        self.assertFalse(tile.isVisible())
+        self.links._move.assert_called_once_with({new['id']: 'minimize'})
+        self.links._set([dict(new, active=False, minimized=True), editor])
+        self.links._set([new, dict(editor, active=False)])
+        self.assertTrue(tile.isVisible())
+        self.assertEqual(self.host.current, 'Browser')
+
+    def test_minimize_while_home_status_is_still_queued(self):
+        tile = self.open_browser()
+        new = window(1)
+        editor = window(2, desktop='kate.desktop', wmclass='kate', app='Kate')
+        self.attach(tile, new)
+        self.queue_status(dict(new, active=False, minimized=True, tucked=True),
+                          dict(editor, active=False, minimized=True, tucked=True))
+        self.host.minimize('Browser')
+        self.links.snapshot_ids()
+        self.links._move.assert_called_once_with({new['id']: 'minimize'})
+        self.links._move.reset_mock()
+        # The old park request no longer covers a native restore from Home.
+        self.links._set([dict(new, active=False), editor])
+        self.links._set([dict(new, active=False, title='Updated'), editor])
+        self.assertFalse(tile.isVisible())
+        self.links._move.assert_called_once_with({new['id']: 'minimize'})
+        self.links.request_close.assert_not_called()
+
+    def test_fullscreen_uses_the_bound_widget_and_respects_display_preference(self):
+        previous, new = window(1), window(2)
+        self.links._set([previous])
+        tile = self.open_browser()
+        self.attach(tile, new)
+        area = self.links._fullscreen_area
+        self.assertIsNone(area(previous['id'], True))
+        self.assertEqual(area(new['id'], False), self.links._box(tile))
+        self.assertEqual(area(new['id'], True), self.links._box(self.host.tiles['Browser']))
+        self.assertGreater(area(new['id'], True)[3], area(new['id'], False)[3])
+        self.host.hide_tiles()
+        self.assertIsNone(area(new['id'], True))
+        self.host.hide_tiles()
+        settings = Preferences('Browser', self.api)
+        self.addCleanup(sip.delete, settings)
+        chooser, = [w for w in settings.findChildren(QComboBox) if w.findText('Fill display') >= 0]
+        self.assertEqual(chooser.currentText(), 'Fill widget')
+        chooser.setCurrentText('Fill display')
+        self.assertIsNone(area(new['id'], True))
+        self.assertEqual(self.api.get('Browser')['videoFullscreen'], 'Fill display')
+        self.assertEqual(self.api.get('Browser')['browser'], 'Brave')
+
+
+if __name__ == '__main__':
+    sys.argv.remove('--test')
+    main(verbosity=2)

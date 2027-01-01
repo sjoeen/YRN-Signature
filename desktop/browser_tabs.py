@@ -28,8 +28,11 @@ def load_engine():
 
 def create(api):
     # Keep the launcher available when Qt WebEngine isn't installed.
-    default='System default' if backend.DEV else 'Built-in tabs'
-    if api.get('Browser',{}).get('browser',default) not in ('Built-in tabs','Ion tabs'):
+    choice=api.get('Browser',{}).get('browser') or backend.default_browser()
+    if choice=='Brave' and getattr(getattr(getattr(api,'host',None),'links',None),'live',False) is True:
+        from brave_tile import BraveTile
+        return BraveTile(api)
+    if choice not in ('Built-in tabs','Ion tabs'):
         return Browser(api)
     try:
         return Tabs(api)
@@ -64,8 +67,10 @@ class TabStrip(QTabBar):
 
 class VideoWindow(QWidget):
     """Host the original WebEngine view while a site uses the Fullscreen API."""
-    def __init__(self,tabs,view,origin):
-        super().__init__(tabs,Qt.WindowType.Window|Qt.WindowType.FramelessWindowHint)
+    def __init__(self,tabs,view,origin,in_widget=False):
+        flags=Qt.WindowType.Widget if in_widget else Qt.WindowType.Window|Qt.WindowType.FramelessWindowHint
+        super().__init__(tabs,flags)
+        self.in_widget=in_widget
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose,False)
         self.setWindowTitle('Fullscreen video')
         self.setObjectName('videoScreen')
@@ -77,6 +82,7 @@ class VideoWindow(QWidget):
         self.exiting=False
         self.box=QVBoxLayout(self)
         self.box.setContentsMargins(0,0,0,0)
+        self.box.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         self.tip=QLabel(self)
         self.tip.setTextFormat(Qt.TextFormat.PlainText)
         self.tip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -88,29 +94,42 @@ class VideoWindow(QWidget):
 
     def present(self):
         stack=self.tabs.stack
+        focus=QApplication.focusWidget()
+        take_focus=focus is None or focus is self.tabs or self.tabs.isAncestorOf(focus)
         i=stack.indexOf(self.view)
         with QSignalBlocker(stack):
             stack.insertWidget(i,self.slot)
             stack.setCurrentWidget(self.slot)
             stack.removeWidget(self.view)
         self.box.addWidget(self.view)
-        screen=self.tabs.screen()
-        if screen:
-            self.setScreen(screen)
-            self.setGeometry(screen.geometry())
         QApplication.instance().installEventFilter(self)
-        self.showFullScreen()
+        if self.in_widget:
+            self.old_proxy=self.tabs.focusProxy()
+            self.tabs.setFocusProxy(self.view)
+            self.tabs.set_video_mode(True)
+            self.setGeometry(self.tabs.rect())
+            self.show()
+            self.raise_()
+        else:
+            screen=self.tabs.screen()
+            if screen:
+                self.setScreen(screen)
+                self.setGeometry(screen.geometry())
+            self.showFullScreen()
+            self.activateWindow()
         self.view.show()
-        self.view.setFocus()
-        self.activateWindow()
+        if take_focus or not self.in_widget:self.view.setFocus()
         self.tip.show()
         self.tip.raise_()
         self.place_tip()
         self.timeout.start()
 
     def place_tip(self):
-        name=self.tip.fontMetrics().elidedText(self.origin,Qt.TextElideMode.ElideMiddle,max(65,self.width()-260))
-        self.tip.setText(name+'   ·   Esc to exit fullscreen')
+        hint='   ·   Esc' if self.width()<385 else '   ·   Esc to exit fullscreen'
+        metrics=self.tip.fontMetrics()
+        room=max(1,self.width()-metrics.horizontalAdvance(hint)-48)
+        name=metrics.elidedText(self.origin,Qt.TextElideMode.ElideMiddle,room)
+        self.tip.setText(name+hint)
         self.tip.adjustSize()
         self.tip.move(max(0,(self.width()-self.tip.width())//2),24)
 
@@ -120,7 +139,8 @@ class VideoWindow(QWidget):
 
     def eventFilter(self,obj,event):
         if (not self.exiting and event.type() in (QEvent.Type.ShortcutOverride,QEvent.Type.KeyPress)
-                and isinstance(obj,QWidget) and obj.window()==self and event.key()==Qt.Key.Key_Escape):
+                and isinstance(obj,QWidget) and (obj is self or self.isAncestorOf(obj))
+                and event.key()==Qt.Key.Key_Escape):
             event.accept()
             if event.type()==QEvent.Type.KeyPress:self.finish()
             return True
@@ -136,7 +156,12 @@ class VideoWindow(QWidget):
         QApplication.instance().removeEventFilter(self)
         self.timeout.stop()
         tabs,view=self.tabs,self.view
+        focus=QApplication.focusWidget()
+        reclaim=not self.in_widget or (focus is not None and self.isAncestorOf(focus))
         tabs.video=None
+        if self.in_widget:
+            tabs.setFocusProxy(self.old_proxy)
+            tabs.set_video_mode(False)
         if notify and not sip.isdeleted(view):
             view.page().triggerAction(tabs.web.QWebEnginePage.WebAction.ExitFullScreen)
         stack=tabs.stack
@@ -151,7 +176,7 @@ class VideoWindow(QWidget):
             if stack.currentWidget()==view:
                 view.show()
                 tabs.update_bar(view,preserve_draft=True)
-                view.setFocus()
+                if reclaim and tabs.isVisible():view.setFocus()
         self.hide()
         self.deleteLater()
 
@@ -200,13 +225,18 @@ class Tabs(QWidget):
             b.setIconSize(QSize(18,18))
             return b
         self.plus=nav('+','New tab',self.new_tab)
-        bar=row(box,self.tabs,self.plus)
+        self.chrome=QWidget()
+        chrome=QVBoxLayout(self.chrome)
+        chrome.setContentsMargins(0,0,0,0);chrome.setSpacing(0)
+        bar=row(chrome,self.tabs,self.plus)
         bar.setSpacing(2);bar.setContentsMargins(4,3,4,5)
         bar.setStretch(0,1)
         bar.setAlignment(Qt.AlignmentFlag.AlignLeft)
         self.address=QLineEdit();self.address.setObjectName('url');self.address.setPlaceholderText('Search or enter address')
+        self._address_page=None
         self.address.setFixedHeight(33)
         self.address.setMinimumWidth(0);self.address.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        Browser.attach_suggestions(self.address,api,lambda url:self.navigate(url))
         self.address.setAccessibleName('Address');self.address.returnPressed.connect(self.submit)
         settings=self.address.addAction(api.icon('settings'),QLineEdit.ActionPosition.LeadingPosition)
         settings.setText('Browser settings')
@@ -221,11 +251,12 @@ class Tabs(QWidget):
         line=QHBoxLayout(strip);line.setContentsMargins(8,6,8,6);line.setSpacing(5)
         for b in (self.back,self.forward,self.reload,self.address,self.external,self.more):
             line.addWidget(b,1 if b is self.address else 0)
-        box.addWidget(strip);box.addWidget(self.stack,1)
+        chrome.addWidget(strip)
+        box.addWidget(self.chrome);box.addWidget(self.stack,1)
         for seq,fn in [('Ctrl+T',self.new_tab),('Ctrl+W',lambda:self.close_tab(self.tabs.currentIndex())),
                        ('Ctrl+L',self.focus_url),('Ctrl+Tab',lambda:self.cycle(1)),('Ctrl+Shift+Tab',lambda:self.cycle(-1)),
-                       ('Alt+Left',lambda:self.action('back')),('Alt+Right',lambda:self.action('forward')),
-                       ('Ctrl+R',lambda:self.action('reload'))]:
+                       ('Alt+Left',self.back.click),('Alt+Right',self.forward.click),
+                       ('Ctrl+R',self.reload.click)]:
             key(self,seq,fn)
         self.new_tab()
         api.changed.connect(self.preference)
@@ -233,6 +264,13 @@ class Tabs(QWidget):
 
     def resizeEvent(self,event):
         self.fit_bar()
+        if self.video and self.video.in_widget:self.video.setGeometry(self.rect())
+
+    def set_video_mode(self,enabled):
+        self.chrome.setVisible(not enabled)
+        tile=self.parentWidget()
+        if tile is not None and hasattr(tile,'set_video_mode'):
+            tile.set_video_mode(enabled)
 
     def hideEvent(self,event):
         # A hidden tile must reclaim its view. KWin can minimize the separate
@@ -282,16 +320,24 @@ class Tabs(QWidget):
         self.new_tab()
         self.stack.currentWidget().history()
 
-    def focus_url(self):
-        self.address.setFocus();self.address.selectAll()
+    def focus_url(self,*,preserve_draft=False):
+        if self.video and self.video.in_widget:self.video.finish()
+        self.address.suggestions.dismiss()
+        self.address.setFocus()
+        if not (preserve_draft and self.address.isModified()):self.address.selectAll()
 
     def cycle(self,step):
         if self.tabs.count():self.tabs.setCurrentIndex((self.tabs.currentIndex()+step)%self.tabs.count())
 
+    def finish_address_edit(self):
+        self.address.suggestions.dismiss()
+        self.address.setModified(False)
+
     def action(self,cmd):
+        if self.video:self.video.finish()
         view=self.stack.currentWidget()
         if self.is_web_view(view):
-            self.address.setModified(False)
+            self.finish_address_edit()
             getattr(view,cmd)()
 
     def outside(self):
@@ -315,21 +361,28 @@ class Tabs(QWidget):
         if self.isVisible():self.focus_url()
 
     def close_tab(self,i):
-        if self.video:self.video.finish()
         if not 0<=i<self.stack.count():return
+        current=i==self.tabs.currentIndex()
+        if current and self.video:self.video.finish()
         page=self.stack.widget(i)
         self.stack.removeWidget(page);page.deleteLater()
         self.tabs.removeTab(i)
         self.refresh_rail()
+        # A background page can close itself while someone is typing or watching video.
+        if not current:
+            self.fit_bar()
+            return
         if not self.tabs.count():self.new_tab()
         else:self.switched(self.tabs.currentIndex())
-        self.focus_url()
+        self.focus_url(preserve_draft=True)
 
     def switched(self,i):
-        if self.video and i!=self.stack.indexOf(self.video.slot):self.video.finish()
+        if self.video:
+            if i==self.stack.indexOf(self.video.slot):return
+            self.video.finish()
         if 0<=i<self.stack.count():
             self.stack.setCurrentIndex(i)
-            self.update_bar(self.stack.widget(i))
+            self.update_bar(self.stack.widget(i),preserve_draft=True)
 
     def moved(self,source,destination):
         if self.video:self.video.finish()
@@ -339,12 +392,37 @@ class Tabs(QWidget):
         self.stack.insertWidget(destination,page)
         self.switched(self.tabs.currentIndex())
 
+    def switch_address(self,view):
+        # The editor is shared. Keep unfinished text with the page so moving
+        # tabs, or opening a different tab from a sidebar preview, is harmless.
+        field=self.address
+        old=self._address_page
+        if old is not None and field.isModified() and self.stack.indexOf(old)>=0:
+            cursor=field.cursorPosition()
+            anchor=cursor
+            if field.hasSelectedText():
+                anchor=field.selectionEnd() if cursor==field.selectionStart() else field.selectionStart()
+            old._address_draft=(field.text(),anchor,cursor)
+        field.suggestions.dismiss()
+        self._address_page=view
+        draft=getattr(view,'_address_draft',None)
+        if draft is None:
+            field.setModified(False)
+            return
+        del view._address_draft
+        text,anchor,cursor=draft
+        field.setText(text)
+        field.setSelection(anchor,cursor-anchor)
+        field.setModified(True)
+
     def update_bar(self,view,*,preserve_draft=False):
         if self.stack.currentWidget()!=view:return
         is_web=self.is_web_view(view)
+        if view is not self._address_page:self.switch_address(view)
         # A slow response can arrive after the user starts typing another
         # query. Keep that edit even if focus moved to a menu in the meantime.
         if not (preserve_draft and self.address.isModified()):
+            self.address.suggestions.dismiss()
             self.address.setText(view.url().toString() if is_web else '')
             self.address.setCursorPosition(0)
         self.fit_bar()
@@ -408,7 +486,8 @@ class Tabs(QWidget):
             self.stack.removeWidget(home);home.deleteLater()
             self.stack.insertWidget(idx,view)
             self.stack.setCurrentIndex(idx)
-        self.address.setModified(False)
+        self._address_page=view
+        self.finish_address_edit()
         view.setUrl(QUrl(url));view.setFocus()
 
     def fullscreen(self,view,request):
@@ -421,7 +500,8 @@ class Tabs(QWidget):
                 origin.scheme() not in ('http','https') or not origin.host()):
             request.reject()
             return
-        self.video=VideoWindow(self,view,origin.host(QUrl.ComponentFormattingOption.EncodeUnicode))
+        embedded=self.api.get('Browser',{}).get('videoFullscreen')!='Fill display'
+        self.video=VideoWindow(self,view,origin.host(QUrl.ComponentFormattingOption.EncodeUnicode),embedded)
         request.accept()
         self.video.present()
 
@@ -443,19 +523,28 @@ class Tabs(QWidget):
                 nav=page.NavigationType
                 if (kind in (nav.NavigationTypeLinkClicked,nav.NavigationTypeFormSubmitted)
                         and self.stack.currentWidget() is v):
-                    self.address.setModified(False)
+                    self.finish_address_edit()
                 return True
         v=self.viewClass()
         v.setPage(Page(self.api.webProfile,v))
         self.colors(v)
         v.settings().setAttribute(web.QWebEngineSettings.WebAttribute.FullScreenSupportEnabled,True)
+        def allow_fullscreen(visible):
+            # A hidden tab's delayed request can leave Chromium waiting for a
+            # response even after Qt rejects it. Gate it before dispatch. The
+            # live player can briefly hide while moving to its fullscreen host.
+            if self.video and self.video.view is v:return
+            v.settings().setAttribute(web.QWebEngineSettings.WebAttribute.FullScreenSupportEnabled,visible)
+        v.page().visibleChanged.connect(allow_fullscreen)
         v.page().fullScreenRequested.connect(lambda r:self.fullscreen(v,r))
         def leave_video(*args):
             if self.video and self.video.view is v:self.video.finish()
         v.loadStarted.connect(leave_video)
         v.page().renderProcessTerminated.connect(leave_video)
+        def tab_index():
+            return self.stack.indexOf(self.video.slot if self.video and self.video.view is v else v)
         def title(text):
-            i=self.stack.indexOf(v)
+            i=tab_index()
             if i>=0:
                 self.tabs.setTabText(i,(text or 'Tab')[:23].replace('&','&&'))
                 self.tabs.setTabToolTip(i,text[:120])
@@ -471,7 +560,7 @@ class Tabs(QWidget):
                 self.new_tab();self.navigate(r.requestedUrl().toString())
         v.page().newWindowRequested.connect(request)
         def tab_icon(image):
-            i=self.stack.indexOf(v)
+            i=tab_index()
             if i>=0:self.tabs.setTabIcon(i,image if not image.isNull() else self.api.icon('Browser'))
         v.iconChanged.connect(tab_icon)
         v.titleChanged.connect(title)

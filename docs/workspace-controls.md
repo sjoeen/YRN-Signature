@@ -2,11 +2,19 @@
 
 The desktop includes local pages for the 34 settings topics. The **Open in system settings** section is for advanced changes such as editing VPN profiles or pairing a new device. These open the named system module only when selected. Screen locking, sign-in, permission questions and controls inside websites remain with their owners.
 
+## Browser and search
+
+Choose **Settings → Widgets → Browser**. With no saved browser choice, the live workspace prefers Brave if installed and falls back to built-in tabs. Reopen the widget after changing browsers. The search engine is a separate setting. For example, selecting Brave Search alone leaves built-in tabs on their own Chromium profile.
+
+With Brave selected, a search or shortcut in Horizon requests a new native window. YRN fits that window below the widget header. Use Brave’s own address bar, tabs and Shields from there. If several windows open together, YRN leaves them separate. Right-click the sidebar group and choose **Fit to widget** for the desired window. When Home reveals the tile behind Brave, use **Return to Brave** or **Detach window**. Closing the widget asks its attached Brave window to close. Detaching keeps it running.
+
+The Horizon search field and built-in address bar match shortcuts and recent visits locally. Use **↑**, **↓** and **Enter** to choose a result or **Esc** to dismiss. For online matches, use **Enable … suggestions** below the field or turn on **Online search suggestions** in Browser settings. This shares eligible partial searches with the selected engine while you type, including after switching engines. Horizon filters obvious addresses and sensitive text but cannot recognize every private term. Online suggestions stay in memory. Brave’s own address bar follows Brave’s settings.
+
 ## Fullscreen video
 
-In the built-in browser, click the player’s fullscreen button. On YouTube you can also focus the player and press **F**. The browser briefly shows the requesting site and an **Esc** hint. Press **Esc** to return to the same tab without reloading the page. A tab that is hidden or in the background cannot take over the screen.
+Click the player’s fullscreen button or focus a YouTube player and press **F**. **Fill widget** uses the whole tile, including the header, and leaves the neighboring widgets visible. Press **Esc** to return to the same tab without reloading the page. Select **Fill display** in Browser settings to use the whole monitor on the next fullscreen request.
 
-Choosing Brave for search changes where queries go. The built-in tabs use Qt WebEngine. A separately launched browser handles its own fullscreen requests.
+This applies to built-in tabs and Brave windows fitted by YRN. Other windows retain their native behavior. KWin can briefly show the display-sized frame while a Brave video enters fullscreen. In normal browsing, Brave enforces a minimum width. YRN reserves room when possible. On very narrow displays a native window may overlap another tile.
 
 ## Volume and display
 
@@ -26,6 +34,8 @@ The level indicator is a per-user Qt Wayland overlay. It follows changes to the 
 The notification frame uses a local Plasma dialog asset. Notification actions and expiry stay with the original sender and Plasma. The GTK additions are delimited in the existing user stylesheets and preserve the existing imports.
 
 ## Spotify tempo
+
+Click the song title to show the track in Spotify, the album to open its page, or the artist to open their profile. For multiple artists, select a name from the menu. Keyboard users can focus a credit and press **Enter**. When the local player omits identifiers, clicking can request the song’s public sharing metadata from `open.spotify.com` using its track ID. The lookup uses no account credentials and caches results in memory. If an exact link is unavailable, the widget can open a search in Spotify.
 
 The Spotify widget prefers a saved manual value, then track metadata. If neither is available, the visible widget can estimate tempo from 12 seconds of audio from the Spotify Flatpak. It requires one active identified playback stream, uses a specific PipeWire serial and disables fallback and reconnection. It stores no audio files. Pausing, hiding the widget or changing tracks cancels the job. Duplicate tiles share work. Estimates are held in memory.
 

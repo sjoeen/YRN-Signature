@@ -351,6 +351,7 @@ class Browser(QWidget):
         self.engine.activated.connect(lambda: self.setting('engine',self.engine.currentText()))
         tools.addWidget(self.engine)
         self.q=entry('Search or enter a URL')
+        self.attach_suggestions(self.q,api,lambda url:self.visit(url),self.search)
         self.q.returnPressed.connect(self.submit)
         tools.addWidget(self.q,1)
         go=Button('',self.submit,'Search or open address',True,32,32)
@@ -374,7 +375,13 @@ class Browser(QWidget):
             self._slash.setEnabled(e.type()==e.Type.FocusOut)
         return super().eventFilter(w,e)
 
+    @staticmethod
+    def attach_suggestions(field,api,navigate,anchor=None):
+        from browser_suggestions import Suggestions
+        field.suggestions=Suggestions(field,api,navigate,anchor)
+
     def focusQuery(self):
+        self.q.suggestions.dismiss()
         self.q.setFocus()
         self.q.selectAll()
 

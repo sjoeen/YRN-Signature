@@ -87,6 +87,7 @@ class Panels:
     def live_sessions(self):
         """These widgets own work which a saved layout cannot reconstruct."""
         from session_drafts import has_draft
+        browsers=self.browser_windows().values()
         for key,tile in self.tiles.items():
             body=tile.body
             if kind(key)=='Terminal' and getattr(getattr(body,'session',None),'running',False):
@@ -94,6 +95,10 @@ class Panels:
             elif kind(key)=='Focus' and body.state in ('Focus','Paused'):
                 yield key
             elif kind(key)=='Browser':
+                # Opening a pinned site can leave the Horizon search box empty.
+                if key in browsers or getattr(body,'ticket',None) is not None:
+                    yield key
+                    continue
                 page=body
                 if hasattr(body,'stack') and hasattr(body,'tabs'):
                     page=body.stack.currentWidget()

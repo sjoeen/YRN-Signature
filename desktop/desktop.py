@@ -179,6 +179,35 @@ class Header(QWidget):
             other=h.tile_at(end)
             if other:h.swap(self.name,other)
 
+def _native_tile_width(tile):
+    client=getattr(getattr(tile,'body',None),'native_min_width',0)
+    # The tile has 8px of margins and borders. Leave room for fractional scaling.
+    return client+12 if client else 0
+
+def _tile_cell(i,cols,span):
+    if not span:return divmod(i,cols)
+    if i==0:return 0,0
+    row,col=divmod(i-1,cols-1)
+    return row,col+1
+
+def _column_limits(tiles,layout,cols,w):
+    limits=[0]*cols
+    for i,name in enumerate(layout):
+        width=_native_tile_width(tiles.get(name))
+        if width:
+            _,col=_tile_cell(i,cols,len(layout) in (3,5))
+            # Each divider consumes 5px on either side of its center line.
+            limits[col]=max(limits[col],width+(5 if col in (0,cols-1) else 10))
+    if not any(limits) or w<104*cols:
+        return [min(272/max(w,1),1/cols)]*cols
+    # Narrow ordinary columns first, keeping room for their header controls.
+    # If the clients still cannot fit, share the shortfall between them.
+    others=limits.count(0)
+    normal=trim((w-sum(limits))//max(1,others),104,272)
+    shortfall=max(0,sum(limits)+normal*others-w)
+    reduction=math.ceil(shortfall/(cols-others))
+    return [(width-reduction if width else normal)/w for width in limits]
+
 class Grip(QWidget):
     def __init__(self,parent,host,edge,idx=0):
         super().__init__(parent);self.edge=edge;self.host=host;self.idx=idx;self.start=None
@@ -228,9 +257,10 @@ class Grip(QWidget):
             if 'y' in self.edge:v[-1]+=d.y()/max(t,1)
             h.splits[str(len(h.layout_board))]=h.norm(v);h.arrange();return
         r=QRect(self.orig);k=self.edge
-        if 'l'in k:r.setLeft(trim(r.left()+d.x(),0,r.right()-263))
+        minimum=max(264,_native_tile_width(self.parentWidget()))
+        if 'l'in k:r.setLeft(trim(r.left()+d.x(),0,r.right()+1-minimum))
         if 't'in k:r.setTop(trim(r.top()+d.y(),0,r.bottom()-162))
-        if 'r'in k:r.setRight(trim(r.right()+d.x(),r.left()+263,w-1))
+        if 'r'in k:r.setRight(trim(r.right()+d.x(),min(r.left()+minimum,w)-1,w-1))
         if 'b'in k:r.setBottom(trim(r.bottom()+d.y(),r.top()+162,t-1))
         self.parentWidget().setGeometry(r);h.capture()
 
@@ -264,6 +294,11 @@ class Tile(QFrame):
                 self.head.terminal_menu=self.body.actions
         self.body.setMinimumSize(0,0);lay.addWidget(self.body,1)
         self.grips=[Grip(self,h,k) for k in ('l','r','t','b','rb')]
+    def set_video_mode(self,enabled):
+        self.head.setVisible(not enabled)
+        margins=(0,0,0,0) if enabled else (3,1,3,4)
+        self.layout().setContentsMargins(*margins)
+        self.layout().activate()
     def resizeEvent(self,e):self.edges()
     def edges(self):
         w,t=self.width(),self.height()
@@ -359,16 +394,25 @@ class Desktop(Workspace,Panels,QWidget):
                     if nxt.focusProxy() is not None:continue
                     if active.isAncestorOf(nxt) and nxt.isVisible() and nxt.isEnabled() and nxt.focusPolicy() & Qt.FocusPolicy.TabFocus:
                         nxt.setFocus(Qt.FocusReason.BacktabFocusReason if backwards else Qt.FocusReason.TabFocusReason)
+                        # Manual Tab traversal bypasses QScrollArea's focus scrolling.
+                        parent=nxt.parentWidget()
+                        while parent and parent is not active:
+                            if isinstance(parent,QScrollArea):parent.ensureWidgetVisible(nxt)
+                            parent=parent.parentWidget()
                         break
                 return True
             if (isinstance(obj,QKeySequenceEdit) or isinstance(focused,QKeySequenceEdit)
                     or (focused and isinstance(focused.parentWidget(),QKeySequenceEdit))):
                 if k==Key.Key_Escape and self.panel:self.close_panel();return True
                 return False
+            if k==Key.Key_Space and m==MOD.MetaModifier:self.center.toggle();return True
+            # Qt treats even Ctrl+Alt+Space as a button click. Let shortcuts
+            # take priority, then swallow unassigned chords on buttons only.
+            button_space=(k==Key.Key_Space and isinstance(obj,QAbstractButton) and
+                          bool(m & (MOD.ControlModifier|MOD.AltModifier|MOD.MetaModifier)))
             if in_center:
                 if k==Key.Key_Escape:self.center.dismiss();return True
-                return False
-            if k==Key.Key_Space and m==MOD.MetaModifier:self.center.toggle();return True
+                return button_space
             if k==Key.Key_Escape:
                 if self.panel and isinstance(obj,QLineEdit) and obj.property('settingsSearch') and obj.text().strip():
                     return False
@@ -378,7 +422,7 @@ class Desktop(Workspace,Panels,QWidget):
                 elif self.full:self.full='';self.arrange(True)
                 else:return False
                 return True
-            if self.trigger_key(e):return True
+            if self.trigger_key(e) or button_space:return True
             if m==MOD.AltModifier and Key.Key_1<=k<=Key.Key_9:
                 i=k-Key.Key_1
                 if i<len(self.pins):self.open(self.pins[i])
@@ -495,6 +539,8 @@ class Desktop(Workspace,Panels,QWidget):
                 w=self.tiles.pop(n)
                 if n in self.linked:
                     w.body.release();self.linked.pop(n,None);self.bounds.pop(n,None)
+                elif hasattr(w.body,'close_browser'):
+                    w.body.detach()
                 if self.motion and w.isVisible() and not self.clean:
                     self.fade_tile(w)
                 w.close();w.deleteLater()
@@ -526,6 +572,8 @@ class Desktop(Workspace,Panels,QWidget):
         self._leave_tile(name,closing=True)
     def _leave_tile(self,key,*,closing):
         if key not in self.tiles:return
+        if closing and hasattr(self.tiles[key].body,'close_browser'):
+            self.tiles[key].body.close_browser()
         if key in self.parked:
             if closing:
                 del self.parked[key]
@@ -560,13 +608,14 @@ class Desktop(Workspace,Panels,QWidget):
     def divisions(self):
         n=len(self.layout_board);return self.norm(self.splits.get(str(n),[1/3,2/3,.5] if n>=5 else [.5,.5]))
     def norm(self,values):
-        w=self.area.width();h=self.area.height();cols=3 if len(self.layout_board)>=5 else 2
-        x=min(272/max(w,1),1/cols);y=min(171/max(h,1),.5)
+        layout=self.layout_board
+        w=self.area.width();h=self.area.height();cols=3 if len(layout)>=5 else 2
+        x=_column_limits(self.tiles,layout,cols,w);y=min(171/max(h,1),.5)
         v=list(values)
         if len(v)!=cols:v=[1/3,2/3,.5] if cols==3 else [.5,.5]
         v[-1]=trim(v[-1],y,1-y)
-        if cols==3:v[1]=trim(v[1],2*x,1-x);v[0]=trim(v[0],x,v[1]-x)
-        else:v[0]=trim(v[0],x,1-x)
+        if cols==3:v[1]=trim(v[1],x[0]+x[1],1-x[2]);v[0]=trim(v[0],x[0],v[1]-x[1])
+        else:v[0]=trim(v[0],x[0],1-x[1])
         return v
     def balance(self,axis='xy'):
         old=self.divisions();self.splits.pop(str(len(self.layout_board)),None)
@@ -614,16 +663,14 @@ class Desktop(Workspace,Panels,QWidget):
             elif self.free:
                 default={'Today':[.06,.12,.37,.54], 'Focus':[.49,.12,.29,.48]}.get(name,[.06*i,.06*i,.53,.55])
                 xx,yy,ww,hh=self.bounds.get(name,default)
-                width=trim(round(ww*w),min(w,265),w);height=trim(round(hh*h),min(h,164),h)
+                width=trim(round(ww*w),min(w,max(265,_native_tile_width(tile))),w)
+                height=trim(round(hh*h),min(h,164),h)
                 r=QRect(trim(round(xx*w),0,w-width),trim(round(yy*h),0,h-height),width,height)
             elif n==1:r=self.area.rect()
             else:
                 i=layout.index(name)
-                if span and i==0:col=rr=0;bottom=h
-                else:
-                    rr,col=divmod(i-1,cols-1) if span else divmod(i,cols)
-                    if span:col+=1
-                    bottom=ys[rr+1]
+                rr,col=_tile_cell(i,cols,span)
+                bottom=h if span and i==0 else ys[rr+1]
                 a=xs[col]+(5 if col else 0);b=ys[rr]+(5 if rr else 0)
                 r=QRect(a,b,xs[col+1]-a-(5 if col<cols-1 else 0),bottom-b-(5 if bottom<h else 0))
             if getattr(tile,'_fadeAnim',None):tile._fadeAnim.stop()
@@ -638,7 +685,12 @@ class Desktop(Workspace,Panels,QWidget):
         for g,(_,__,r) in zip(self.dividers,spaces):g.setGeometry(r);g.show();g.raise_()
     def open(self,name,tile=False):
         if name not in APPS:return
-        hidden=next((k for k in self.all_widgets if kind(k)==name and k in self.minimized),None)
+        copies=[k for k in self.board if kind(k)==name]
+        hidden=next((k for k in copies if k in self.minimized),None)
+        # A parked draft needs a free slot. On a full board use an existing
+        # copy if possible, even when another widget is currently maximized.
+        if not hidden and (len(self.board)<6 or not copies):
+            hidden=next((k for k in self.parked if kind(k)==name),None)
         if hidden and not self.resume_parked(hidden):
             self.pair=False;self.place_rail();return
         self.close_panel()
@@ -649,8 +701,7 @@ class Desktop(Workspace,Panels,QWidget):
         elif name in DIRECT and (name not in TILES or not (tile or self.pair)):
             self.pair=False;self.api.direct(name);self.place_rail();return
         tile=tile or self.pair
-        if name not in self.board:
-            name=next((k for k in self.board if kind(k)==name),name)
+        if name not in self.board and copies:name=copies[0]
         if name not in self.board and len(self.board)>=6 and not (tile and self.full):
             self.pair=False;self.place_rail();self.toast('Six widgets are open. Close one to add another.');return
         self.pair=False;self.clean=False
@@ -710,5 +761,7 @@ class Desktop(Workspace,Panels,QWidget):
         if not sip.isdeleted(self.center) and self.center.isVisible():self.center.dismiss()
         if getattr(self,'relay',None):self.relay.terminate()
         for key in self.linked:self.tiles[key].body.release()
+        for tile in self.tiles.values():
+            if hasattr(tile.body,'close_browser'):tile.body.detach()
         self.api.save();e.accept()
 

@@ -14,12 +14,26 @@ class Story:
     key:str=''
     page:QWidget|None=None
 
-def stories(host,name):
+def rail_items(host,name):
+    """Share one item per native client across previews, badges and menus."""
     group=host.groups.get(name,())
-    items=[Story(' '.join(w['title'].split()),w['app'],host.links.icon(w),w['active'],wid=w['id']) for w in group]
+    browsers=host.browser_windows() if name=='Browser' else {}
+    shown={browsers[w['id']] for w in group if w['id'] in browsers}
+    keys=[key for key in host.all_widgets if key.partition('#')[0]==name and key not in shown]
+    return group,keys,browsers
+
+def stories(host,name):
+    group,keys,browsers=rail_items(host,name)
+    items=[]
+    for w in group:
+        key=browsers.get(w['id'],'')
+        minimized=key and key in host.minimized
+        prefix='Minimized  ·  ' if minimized else ''
+        items.append(Story(prefix+' '.join(w['title'].split()),w['app'],host.links.icon(w),
+                           w['active'] and not minimized,wid=w['id'],key=key))
     current=host.full or host.current
-    for key in host.all_widgets:
-        if key.partition('#')[0]!=name or key not in host.tiles:continue
+    for key in keys:
+        if key not in host.tiles:continue
         body=host.tiles[key].body
         icon=host.api.icon(name)
         prefix='Minimized  ·  ' if key in host.minimized else ''
@@ -53,15 +67,15 @@ def present(host,item):
 def paint_button(button):
     host=button.host
     key=button.name
-    group=host.groups.get(key,[])
+    group,keys,browsers=rail_items(host,key)
     is_app=button.app_button
-    keys=[k for k in host.all_widgets if k.partition('#')[0]==key]
     count=len(group)
     for k in keys:
         body=getattr(host.tiles.get(k),'body',None)
         tabs=getattr(body,'tabs',None)
         count+=tabs.count() if key=='Browser' and isinstance(tabs,QTabBar) else 1
-    active=(any(w['active'] for w in group) or (host.full or host.current) in keys or
+    current=host.full or host.current
+    active=(any(w['active'] for w in group) or current in keys or current in browsers.values() or
             (host.shelf.isVisible() and host.shelf.name==key) or
             (key=='tile' and host.pair) or (key=='desk' and host.clean))
     p=QPainter(button)

@@ -13,20 +13,22 @@ from functools import lru_cache
 
 from PyQt6 import sip
 from PyQt6.QtCore import QObject, QPoint, QEvent, QTimer, pyqtSignal, pyqtSlot
-from PyQt6.QtDBus import QDBusConnection, QDBusServiceWatcher
+from PyQt6.QtDBus import QDBusConnection, QDBusMessage, QDBusServiceWatcher
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication
 
 import backend
 
 _SERVICE='org.kde.KWin'
+_LOCKER='org.freedesktop.ScreenSaver'
 _INTERFACE='org.ionworkspace.WindowObserver'
 _PLUGIN='ion-workspace-window-list-v1'
 _ID=re.compile(r'0_\{[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}\}')
+_BRAVE=('brave','brave-browser','brave-browser-stable','com.brave.browser')
 _ALIASES={
-    'Browser':('firefox','firefox_firefox','firefox-esr','brave','brave-browser','chromium','chromium-browser',
+    'Browser':('firefox','firefox_firefox','firefox-esr',*_BRAVE,'chromium','chromium-browser',
                'google-chrome','chrome','vivaldi','microsoft-edge','floorp','librewolf','zen','zen-browser',
-               'org.mozilla.firefox','com.brave.browser','org.chromium.chromium','com.google.chrome'),
+               'org.mozilla.firefox','org.chromium.chromium','com.google.chrome'),
     'Files':('org.kde.dolphin','dolphin','org.gnome.nautilus','nautilus','thunar','nemo'),
     'Terminal':('org.kde.konsole','konsole','org.kde.yakuake','alacritty','kitty','gnome-terminal','org.gnome.console'),
     'GitHub':('github-desktop','io.github.shiftey.desktop'),
@@ -43,6 +45,11 @@ _ALIASES={
 
 def _key(s):
     return str(s).rsplit('/',1)[-1].casefold().removesuffix('.desktop')
+
+
+def is_brave(record):
+    """Use the app's desktop ID or window class, never the page title."""
+    return bool(record) and any(_key(record.get(key,'')) in _BRAVE for key in ('desktop','wmclass'))
 
 
 @lru_cache(maxsize=1)
@@ -62,7 +69,8 @@ def _catalog():
 
 
 def _record(item):
-    wid,title,desktop,wmclass,active,minimized=item
+    wid,title,desktop,wmclass,active,minimized=item[:6]
+    normal=len(item)==6 or item[6] is True
     if not _ID.fullmatch(wid):return None
     key=_key(desktop or wmclass)
     if key in ('ion-workspace','ion workspace','plasmashell','org.kde.plasmashell','kwin_wayland'):return None
@@ -79,20 +87,49 @@ def _record(item):
         app=wmclass or key or title
         icon=key
     return dict(id=wid,title=title or app,desktop=desktop,app=app,icon=icon,
-                active=bool(active),minimized=bool(minimized),wmclass=wmclass)
+                active=bool(active),minimized=bool(minimized),wmclass=wmclass,normal=normal,
+                tucked=len(item)>7 and item[7] is True)
 
+
+# Use the tile's output before expanding to Brave's minimum client size. A new
+# window may still be on another monitor. Client-side shadows are not borders.
+_BRAVE_FRAME="""
+function normalBraveFrame(w, rect) {
+    const center = {x:rect.x + rect.width/2, y:rect.y + rect.height/2};
+    const screen = workspace.screenAt?.(center)?.geometry || w.output?.geometry;
+    const min = w.minSize, frame = w.frameGeometry, client = w.clientGeometry;
+    if (min) {
+        const border = axis => frame && client ? Math.max(0, frame[axis] - client[axis]) : 0;
+        rect.width = Math.max(rect.width, Math.ceil(min.width + border("width")));
+        rect.height = Math.max(rect.height, Math.ceil(min.height + border("height")));
+    }
+    if (screen) {
+        rect.width = Math.min(rect.width, screen.width);
+        rect.height = Math.min(rect.height, screen.height);
+        rect.x = Math.max(screen.x, Math.min(rect.x, screen.x + screen.width - rect.width));
+        rect.y = Math.max(screen.y, Math.min(rect.y, screen.y + screen.height - rect.height));
+    }
+    return rect;
+}
+"""
 
 # KWin delivers updates directly to this process's unique session-bus name.
 # The receiving object accepts status and focus notifications from the observer.
-_OBSERVE="""
+_OBSERVE=_BRAVE_FRAME+'const braveIds='+json.dumps(_BRAVE)+';\n'+"""
+let tucked = new Set();
+let switchingHome = false, shownHome = null;
 const output = function() {
+    // Home records ownership after minimizing all visible windows. Publish
+    // the finished snapshot so a parked tile sees one consistent state.
+    if (switchingHome) return;
     const rows = [];
     for (const w of workspace.windowList()) {
         if (w.deleted || w.skipTaskbar || w.specialWindow || w.popupWindow ||
             !(w.normalWindow || w.dialog) || w.pid === ION_PID) continue;
         rows.push(["0_"+String(w.internalId), String(w.caption || "").slice(0,512),
                    String(w.desktopFileName || ""), String(w.resourceClass || ""),
-                   !!w.active, !!w.minimized]);
+                   !!w.active, !!w.minimized, !!(w.normalWindow && !w.dialog && !w.transientFor),
+                   tucked.has(String(w.internalId))]);
     }
     callDBus(ION_BUS, ION_PATH, "org.ionworkspace.WindowObserver", "Status", JSON.stringify(rows));
 };
@@ -100,9 +137,7 @@ const output = function() {
 // bottom layer is distinct from its top-level controls and regular clients.
 const homeName = "yrn-signature-home";
 const homes = new Set();
-let tucked = new Set();
 const dialogStates = new Map();
-let switchingHome = false, shownHome = null;
 function recoverHome(w) {
     // KWin can give Home focus while a fullscreen player still covers every
     // pixel. A click on exposed desktop space must leave other windows alone.
@@ -110,7 +145,7 @@ function recoverHome(w) {
     const screen = w.output?.geometry;
     if (!screen) return;
     if (workspace.stackingOrder.some(c => {
-        if (!c.fullScreen || c.minimized || c.hidden || !c.minimizable || !appOnScreen(c,w)) return false;
+        if (!c.fullScreen || c.minimized || !c.minimizable || !appOnScreen(c,w)) return false;
         const frame = c.frameGeometry;
         return frame && frame.x <= screen.x && frame.y <= screen.y &&
             frame.x + frame.width >= screen.x + screen.width && frame.y + frame.height >= screen.y + screen.height;
@@ -124,7 +159,9 @@ function appWindow(w) {
     return w.pid !== ION_PID || w.fullScreen || String(w.caption).startsWith("Fullscreen video");
 }
 function appOnScreen(w, home) {
-    if (!appWindow(w) || w.output !== home.output) return false;
+    // Check hidden only when deciding what to tuck. Restoration and transient
+    // correction still need the windows whose visibility has since changed.
+    if (!appWindow(w) || w.hidden || w.output !== home.output) return false;
     return (w.onAllDesktops || w.desktops.indexOf(workspace.currentDesktop) !== -1) &&
         (!w.activities.length || w.activities.indexOf(workspace.currentActivity) !== -1);
 }
@@ -144,6 +181,13 @@ function syncDialogs(clients, roots, selected) {
         if (c.minimized !== hide) c.minimized = hide;
     }
     clients.forEach(sync);
+}
+function refocus(w) {
+    // Changing a client's minimized state may have activated the locker.
+    const active = workspace.activeWindow;
+    if (w.deleted || active?.lockScreen) return false;
+    if (active !== w) workspace.activeWindow = w;
+    return w.active;
 }
 function offerHome(w) {
     if (w.pid !== ION_PID || !w.normalWindow || !w.wantsInput || homes.has(w)) return;
@@ -166,6 +210,28 @@ function offerHome(w) {
     w.skipSwitcher = false;
     // The switcher and the fullscreen recovery path use the same marker.
     w.objectNameChanged.connect(function() {
+        // When a tile explicitly parks a window Home has already minimized,
+        // leave that window and its attached dialogs out of Home's restore.
+        const park = homeName + "-park-";
+        if (w.objectName.startsWith(park)) {
+            const id = w.objectName.slice(park.length);
+            w.objectName = homeName;
+            if (!tucked.delete(id)) return;
+            for (const c of workspace.windowList()) {
+                if (!c.transientFor || !tucked.has(String(c.internalId))) continue;
+                const seen = new Set();
+                for (let p = c.transientFor; p && !seen.has(p); p = p.transientFor) {
+                    if (String(p.internalId) === id) {
+                        tucked.delete(String(c.internalId));
+                        break;
+                    }
+                    seen.add(p);
+                }
+            }
+            if (!tucked.size) dialogStates.clear();
+            output();
+            return;
+        }
         if (w.objectName !== homeName + "-reveal") return;
         w.objectName = homeName;
         if (!w.active || switchingHome) return;
@@ -189,13 +255,16 @@ function offerHome(w) {
             }
             if (tucked.size) syncDialogs(clients, tucked, null);
             else dialogStates.clear();
-            if (!w.deleted && workspace.activeWindow !== w) workspace.activeWindow = w;
+            if (!refocus(w)) return;
             // A queued switcher marker can follow the fullscreen recovery.
             if (shownHome !== w || visible.length)
                 callDBus(ION_BUS, ION_PATH, "org.ionworkspace.WindowObserver", "HomeShown");
             shownHome = w;
-        } finally { switchingHome = false; }
+        } finally { switchingHome = false; output(); }
     });
+    // The observer can start before Wayland maps the surface, or before a
+    // regular window receives its caption. Only now can a launch reveal it.
+    callDBus(ION_BUS, ION_PATH, "org.ionworkspace.WindowObserver", "HomeReady", true);
 }
 function restoreFromHome(w) {
     if (switchingHome || !tucked.size || !appWindow(w)) return;
@@ -208,29 +277,77 @@ function restoreFromHome(w) {
     }
     syncDialogs(clients, ids, w);
     dialogStates.clear();
-    if (!w.deleted && workspace.activeWindow !== w) workspace.activeWindow = w;
+    refocus(w);
 }
 workspace.windowActivated.connect(function(w) {
     if (!w || switchingHome) return;
+    // The switcher is restoring the original focus after Escape. Consume
+    // any short-tap hint without treating that focus as a Home request.
+    if (homes.has(w) && w.objectName === homeName + "-cancel") {
+        callDBus(ION_BUS, ION_PATH, "org.ionworkspace.WindowObserver", "Activation", false);
+        return;
+    }
     callDBus(ION_BUS, ION_PATH, "org.ionworkspace.WindowObserver", "Activation", homes.has(w));
     shownHome = null;
     recoverHome(w);
     restoreFromHome(w);
 });
+function watchFullscreen(w) {
+    if (w.pid === ION_PID || !w.normalWindow || !w.fullScreenChanged) return;
+    // Ask the desktop for a fresh, explicitly linked tile. Do not retain
+    // destinations in KWin after a tab switch, detach or desktop shutdown.
+    let request = 0, restoreBody = false;
+    const eligible = () => w && !w.deleted && !w.minimized && !w.specialWindow &&
+        !w.popupWindow && !w.skipTaskbar && !w.lockScreen && w.normalWindow && !w.dialog && !w.transientFor &&
+        [w.desktopFileName,w.resourceClass].some(value =>
+            braveIds.includes(String(value || "").toLowerCase().split("/").pop().replace(/\\.desktop$/, "")));
+    function adjust() {
+        const current = ++request;
+        if (!eligible()) return;
+        const full = w.fullScreen;
+        callDBus(ION_BUS, ION_PATH, "org.ionworkspace.WindowObserver", "FullscreenArea",
+                 "0_"+String(w.internalId), full, function(area) {
+            if (current !== request || !eligible() || w.fullScreen !== full) return;
+            restoreBody = false;
+            if (!area) return;
+            const [x,y,width,height] = JSON.parse(area);
+            // Fullscreen Wayland clients report moveable and resizeable as
+            // false, but KWin can still configure their real content size.
+            const rect = {x,y,width,height};
+            w.frameGeometry = full ? rect : normalBraveFrame(w,rect);
+        });
+    }
+    w.fullScreenChanged.connect(function() {
+        // A minimize can occur either before exit or while its reply is in flight.
+        restoreBody = !w.fullScreen;
+        adjust();
+    });
+    w.minimizedChanged.connect(function() {
+        if (w.fullScreen || (restoreBody && !w.minimized)) {
+            restoreBody = false;
+            adjust();
+        }
+    });
+}
 const watch = function(w) {
     offerHome(w);
+    watchFullscreen(w);
     if (w.pid === ION_PID) {
         w.desktopFileNameChanged.connect(function() { offerHome(w); });
         w.captionChanged.connect(function() { offerHome(w); });
     }
     if (!w.normalWindow && !w.dialog) return;
     for (const signal of [w.captionChanged,w.minimizedChanged,w.desktopFileNameChanged,
-                          w.windowClassChanged,w.skipTaskbarChanged]) {
+                          w.windowClassChanged,w.skipTaskbarChanged,w.transientChanged]) {
         if (signal && signal.connect) signal.connect(output);
     }
 };
 workspace.windowAdded.connect(function(w) {watch(w);output();});
-workspace.windowRemoved.connect(function(w) {homes.delete(w);output();});
+workspace.windowRemoved.connect(function(w) {
+    if (homes.delete(w) && !homes.size)
+        callDBus(ION_BUS, ION_PATH, "org.ionworkspace.WindowObserver", "HomeReady", false);
+    output();
+});
 workspace.windowActivated.connect(output);
 workspace.windowList().forEach(watch);
 recoverHome(workspace.activeWindow);
@@ -265,11 +382,12 @@ def _script(code,name,keep=False):
         bus.close()
 
 
-def _move_code(commands):
+def _move_code(commands,fullscreen=None):
     # Only validated UUIDs, fixed commands and integer rectangles reach KWin.
-    return 'const moves='+json.dumps(commands)+';\n'+"""
+    targets='const moves='+json.dumps(commands)+';\nconst braveTiles='+json.dumps(fullscreen or {})+';\n'
+    return targets+(_BRAVE_FRAME if fullscreen else '')+"""
 for (const w of workspace.windowList()) {
-    const cmd = moves["0_"+String(w.internalId)];
+    const id = "0_"+String(w.internalId), cmd = moves[id];
     if (!cmd || w.specialWindow || w.popupWindow || w.deleted || w.skipTaskbar ||
         !(w.normalWindow || w.dialog)) continue;
     if (cmd === "close") {
@@ -278,7 +396,14 @@ for (const w of workspace.windowList()) {
         continue;
     }
     if (cmd === "minimize") {
-        if (w.minimizable) w.minimized=true;
+        if (w.minimized) {
+            const home = workspace.windowList().find(c => c.pid === ION_PID && !c.deleted &&
+                c.objectName === "yrn-signature-home");
+            if (home) {
+                home.objectName = "yrn-signature-home-park-" + String(w.internalId);
+                home.objectName = "yrn-signature-home";
+            }
+        } else if (w.minimizable) w.minimized=true;
         continue;
     }
     if (cmd === "restore") {
@@ -286,15 +411,26 @@ for (const w of workspace.windowList()) {
         continue;
     }
     const [x,y,width,height,focus]=cmd;
+    if (w.fullScreen && id in braveTiles) {
+        if (w.pid === ION_PID || w.lockScreen || !w.normalWindow || w.dialog || w.transientFor) continue;
+        if (focus) w.minimized=false;
+        if (w.minimized) continue;
+        if (braveTiles[id]) {
+            const [x,y,width,height]=braveTiles[id];
+            w.frameGeometry={x,y,width,height};
+        }
+        if (focus) workspace.activeWindow=w;
+        continue;
+    }
     if (focus) {
         if (w.fullScreen) w.fullScreen=false;
         w.setMaximize(false,false);
         w.minimized=false;
     } else if (w.fullScreen || w.minimized) continue;
-    if (w.moveable && w.resizeable) w.frameGeometry={x:x,y:y,width:width,height:height};
-    else if (w.moveable) {
-        const g=w.frameGeometry;
-        w.frameGeometry={x:x,y:y,width:g.width,height:g.height};
+    if (w.moveable) {
+        const g = w.resizeable ? {width,height} : w.frameGeometry;
+        const rect = {x,y,width:g.width,height:g.height};
+        w.frameGeometry = id in braveTiles ? normalBraveFrame(w,rect) : rect;
     }
     if (focus) workspace.activeWindow=w;
 }
@@ -304,15 +440,25 @@ for (const w of workspace.windowList()) {
 class _Receiver(QObject):
     received=pyqtSignal(str)
     activated=pyqtSignal(bool)
+    homeReady=pyqtSignal(bool)
     homeShown=pyqtSignal()
 
     @pyqtSlot(str)
     def Status(self,text):
         self.received.emit(text)
 
+    @pyqtSlot(str,bool,result=str)
+    def FullscreenArea(self,wid,full):
+        area=self.parent()._fullscreen_area(wid,full)
+        return json.dumps(area) if area else ''
+
     @pyqtSlot(bool)
     def Activation(self,home):
         self.activated.emit(home)
+
+    @pyqtSlot(bool)
+    def HomeReady(self,ready):
+        self.homeReady.emit(ready)
 
     @pyqtSlot()
     def HomeShown(self):
@@ -332,10 +478,16 @@ class WindowLinks(QObject):
         self._parked=set()
         self._pending_fit=weakref.WeakKeyDictionary()
         self._latest=""
+        self._unlisted=set()
         self._path='/IonWindowLinks/w'+uuid.uuid4().hex
+        self._registered=False
         self._watching=False
+        self._home_ready=False
+        self._launch_wait=QTimer(self,singleShot=True,interval=5000)
         self._pending=False
         self._walk=QTimer(self,singleShot=True,interval=25)
+        self._walk_action=None
+        self._waiting_release=False
         self._events=QTimer(self)
         self._events.setSingleShot(True)
         self._events.timeout.connect(self._update)
@@ -349,9 +501,13 @@ class WindowLinks(QObject):
             self._receiver=_Receiver(self)
             self._receiver.received.connect(self._receive)
             self._receiver.activated.connect(self._activated)
+            self._receiver.homeReady.connect(self._home_available)
             self._receiver.homeShown.connect(self._home_shown)
+            self._bus.connect(_LOCKER,'/ScreenSaver',_LOCKER,'ActiveChanged',self._lock_changed)
             self._bus.connect('org.kde.kglobalaccel','/component/kwin','org.kde.kglobalaccel.Component',
                               'globalShortcutPressed',self._shortcut)
+            self._bus.connect('org.kde.kglobalaccel','/component/kwin','org.kde.kglobalaccel.Component',
+                              'globalShortcutReleased',self._walk_released)
             self._registered=self._bus.registerObject(self._path,_INTERFACE,self._receiver,
                                         self._bus.RegisterOption.ExportAllSlots)
             self._ownerWatch=QDBusServiceWatcher(_SERVICE,self._bus,parent=self)
@@ -362,28 +518,91 @@ class WindowLinks(QObject):
     @pyqtSlot(str,str,'qlonglong')
     def _shortcut(self,component,action,stamp):
         # A quick Alt+Tab can commit before the TabBox QML is ever shown.
-        # Match only KWin's window cycle and its next immediate activation.
         if component=='kwin' and action in ('Walk Through Windows','Walk Through Windows (Reverse)'):
+            self._walk_action=action
+            self._waiting_release=False
             self._walk.start()
 
-    def _activated(self,home):
-        if not self._walk.isActive():return
+    def _clear_walk(self):
         self._walk.stop()
-        if home:self.reveal_home(activate=False)
+        self._walk_action=None
+        self._waiting_release=False
+
+    @pyqtSlot(str,str,'qlonglong')
+    def _walk_released(self,component,action,stamp):
+        if component!='kwin' or action!=self._walk_action:return
+        if self._waiting_release:
+            matched=self._walk.isActive()
+            self._clear_walk()
+            if matched:self.reveal_home(activate=False)
+            return
+        # A tap processed in a single KWin input batch sends press and release
+        # back-to-back, then activates. A later release without activation can
+        # be Escape. Disarm before a click on an exposed part of Home.
+        self._walk_action=None
+        if self._walk.remainingTime()<self._walk.interval()-3:self._walk.stop()
+
+    def _activated(self,home):
+        if not home or self._waiting_release:
+            self._clear_walk()
+        elif self._walk.isActive():
+            self._clear_walk()
+            self.reveal_home(activate=False)
+        elif self._walk_action:
+            # A delayed TabBox can still be invisible after the initial timer
+            # expires. KWin activates the selection just before releasing the
+            # shortcut, so require the matching release to follow promptly.
+            self._waiting_release=True
+            self._walk.start()
 
     def _home_shown(self):
+        self._clear_walk()
+        self._launch_wait.stop()
         # The controls panel is a separate layer, not a minimizable KWin client.
         if self.live and self.host.center.isVisible():self.host.center.dismiss()
 
+    @pyqtSlot(bool)
+    def _lock_changed(self,locked):
+        if locked:
+            self._clear_walk()
+            self._launch_wait.stop()
+
+    def _home_available(self,ready):
+        self._home_ready=ready
+        # Only a fresh, explicit relaunch can request focus. Login, unrelated
+        # activations and surface recreation alone never start this timer.
+        if ready and self._watching and self._launch_wait.remainingTime()>0:
+            self._launch_wait.stop()
+            if not self.reveal_home():
+                self.host.toast('KWin could not reveal the workspace.')
+
+    def _screen_locked(self):
+        # Never start a service or wait on a slow locker during desktop startup.
+        msg=QDBusMessage.createMethodCall(_LOCKER,'/ScreenSaver',_LOCKER,'GetActive')
+        msg.setAutoStartService(False)
+        reply=self._bus.call(msg,timeout=100)
+        if reply.errorName() in ('org.freedesktop.DBus.Error.ServiceUnknown',
+                                 'org.freedesktop.DBus.Error.NameHasNoOwner'):return False
+        return reply.arguments()!=[False]
+
     def reveal_home(self,activate=True):
-        if not self.live or not self._watching:return False
+        if not self.live:return False
+        if activate:
+            self._launch_wait.stop()
+            if not self._registered or self._screen_locked():return False
+            if not self._watching or not self._home_ready:
+                # A duplicate launch can arrive before either the KWin script
+                # or the Home window. Coalesce it in this process only.
+                self._launch_wait.start()
+                return True
+        elif not self._watching:return False
         code="""
 const home = workspace.windowList().find(w => w.pid === ION_PID && !w.deleted &&
     w.objectName === "yrn-signature-home");
 if (home && !workspace.activeWindow?.lockScreen) {
     if (ACTIVATE) {
         if (home.minimized) home.minimized = false;
-        workspace.activeWindow = home;
+        if (!workspace.activeWindow?.lockScreen) workspace.activeWindow = home;
     }
     if (home.active) home.objectName = "yrn-signature-home-reveal";
 }
@@ -399,6 +618,8 @@ if (home && !workspace.activeWindow?.lockScreen) {
         if not self.live:return
         self.release_parked(self._parked)
         self.live=False
+        self._clear_walk()
+        self._launch_wait.stop()
         self._health.stop();self._settle.stop();self._events.stop()
         if self._registered:self._bus.unregisterObject(self._path)
         if self._watching:
@@ -415,6 +636,7 @@ if (home && !workspace.activeWindow?.lockScreen) {
                 script=script.replace('ION_PATH',json.dumps(self._path)).replace('ION_PID',str(os.getpid()))
                 _script(script,_PLUGIN,True)
                 self._watching=True
+                self._home_available(self._home_ready)
                 self._health.stop()
                 QTimer.singleShot(1500,self._check_listener)
                 return
@@ -427,7 +649,7 @@ if (home && !workspace.activeWindow?.lockScreen) {
             self._pending=False
             if not self.live or self._watching or error:return
             self._set([dict(id=k,title=t,icon=i,app=i or t,desktop='',active=False,
-                            minimized=False,wmclass=i) for k,t,_,i in data[0] if _ID.fullmatch(k)])
+                            minimized=False,wmclass=i,normal=False) for k,t,_,i in data[0] if _ID.fullmatch(k)])
         self.host.api.rpc('systemStatus',{'page':'windows'},fallback)
 
     def _check_listener(self):
@@ -441,28 +663,57 @@ if (home && !workspace.activeWindow?.lockScreen) {
 
     def _owner(self,name,old,new):
         if name==_SERVICE:
+            self._clear_walk()
+            if old:self._launch_wait.stop()
+            self._home_ready=False
             self._watching=False
             self._latest=""
+            self._unlisted.clear()
             if new:QTimer.singleShot(750,self.refresh)
 
     def _receive(self,text):
         if not self.live or len(text)>4_000_000:return
+        # A second candidate can appear and disappear inside one batch. Keep
+        # each observation while a launch is waiting for an unambiguous match.
+        if self._events.isActive() and getattr(self,'_brave_launch',None) is not None:
+            self._events.stop()
+            self._update()
         self._latest=text
         if not self._events.isActive():self._events.start(50)
 
     def _update(self):
         try:
+            rows=json.loads(self._latest)
+            if not isinstance(rows,list):raise ValueError('Invalid window list')
             result=[]
-            for item in json.loads(self._latest):
-                if not isinstance(item,list) or len(item)!=6 or not all(isinstance(x,str) for x in item[:4]):continue
+            unlisted=set()
+            for item in rows:
+                if not isinstance(item,list) or len(item) not in (6,7,8) or not all(isinstance(x,str) for x in item[:4]):continue
                 entry=_record(item)
                 if entry:result.append(entry)
-        except (ValueError,TypeError,RecursionError,RuntimeError):return
+                elif _ID.fullmatch(item[0]):unlisted.add(item[0])
+        except (ValueError,TypeError,RecursionError,RuntimeError):
+            self._latest=""
+            return
+        # A Wayland surface can acquire its app ID and title after mapping.
+        # It must already count as pre-existing before the next launch.
+        self._unlisted=unlisted
         self._set(result)
+
+    def snapshot_ids(self):
+        """Return the latest IDs, or None until the observer has supplied a valid list."""
+        if not self.live or not self._watching:return None
+        if self._events.isActive():
+            self._events.stop()
+            self._update()
+        if not self._latest:return None
+        return self._unlisted.union(w['id'] for w in self.windows)
 
     def _set(self,items):
         items=list({record["id"]:record for record in items}.values())
         if items==self.windows:return
+        restored={w['id'] for w in items if not w['minimized']}
+        self._parked.difference_update(w['id'] for w in self.windows if w['minimized'] and w['id'] in restored)
         self.windows=items
         ids={w['id'] for w in items}
         self._parked.intersection_update(ids)
@@ -511,8 +762,9 @@ if (home && !workspace.activeWindow?.lockScreen) {
         self.windows=[dict(w,minimized=False) if w['id'] in ids and w['minimized'] else w for w in self.windows]
 
     def park(self,wid):
+        if self._events.isActive():self.snapshot_ids()
         if (self._known(wid) and wid not in self._parked and
-                any(w['id']==wid and not w['minimized'] for w in self.windows)):
+                any(w['id']==wid and (not w['minimized'] or w.get('tucked')) for w in self.windows)):
             if self._move({wid:'minimize'}):self._parked.add(wid)
 
     def release_parked(self,ids):
@@ -520,6 +772,9 @@ if (home && !workspace.activeWindow?.lockScreen) {
         owned={w for w in ids if w in self._parked and self._known(w)}
         if owned and self._move({w:'restore' for w in owned}):
             self._restored(owned)
+
+    def bound_id(self,widget):
+        return self._bound.get(widget)
 
     def bind(self,widget,wid):
         if not self._known(wid):return False
@@ -536,7 +791,16 @@ if (home && !workspace.activeWindow?.lockScreen) {
         def initial_fit():
             if self._pending_fit.get(widget) is not token:return
             self._pending_fit.pop(widget,None)
-            if not sip.isdeleted(widget) and self._bound.get(widget)==wid:self.fit(widget)
+            if sip.isdeleted(widget) or self._bound.get(widget)!=wid:return
+            # Only a newly launched Brave tile needs its focus rechecked.
+            # Group/tab selections explicitly request activation.
+            if getattr(widget,'window_id',None)==wid:
+                if self.snapshot_ids() is None or sip.isdeleted(widget) or self._bound.get(widget)!=wid:return
+                if not self._brave(wid):return
+                if not any(w['id']==wid and w['active'] and not w['minimized'] for w in self.windows):
+                    self._settle.start(185)
+                    return
+            self.fit(widget)
         QTimer.singleShot(80,initial_fit)
         return True
 
@@ -562,6 +826,13 @@ if (home && !workspace.activeWindow?.lockScreen) {
 
     def eventFilter(self,obj,event):
         if self._bound and event.type() in (QEvent.Type.Resize,QEvent.Type.Move,QEvent.Type.Show):
+            # A fullscreen browser covers the tile's header too. The tile can
+            # change size even when the body's own rectangle is unchanged.
+            if obj.objectName()=='tile':
+                for widget,wid in self._bound.items():
+                    if (wid in self._last and not sip.isdeleted(widget) and
+                            widget.parentWidget() is obj and self._brave(wid)):
+                        self._last.pop(wid)
             self._settle.start(185)
         return False
 
@@ -571,6 +842,19 @@ if (home && !workspace.activeWindow?.lockScreen) {
         w,h=widget.width(),widget.height()
         if w<100 or h<75:return None
         return [p.x(),p.y(),w,h]
+
+    def _brave(self,wid):
+        return self._known(wid) and any(w['id']==wid and w.get('normal',True) and is_brave(w) for w in self.windows)
+
+    def _fullscreen_area(self,wid,full):
+        if not self._brave(wid):return None
+        settings=self.host.api.get('Browser',{})
+        if full and isinstance(settings,dict) and settings.get('videoFullscreen')=='Fill display':return None
+        for widget,linked in self._bound.items():
+            if linked!=wid or sip.isdeleted(widget) or not widget.isVisible():continue
+            tile=widget.parentWidget()
+            if full and tile and tile.objectName()=='tile':return self._box(tile)
+            return self._box(widget)
 
     def fit(self,widget):
         wid=self._bound.get(widget)
@@ -593,7 +877,9 @@ if (home && !workspace.activeWindow?.lockScreen) {
 
     def _move(self,commands):
         try:
-            _script(_move_code(commands),'ion-window-place-'+uuid.uuid4().hex)
+            fullscreen={wid:self._fullscreen_area(wid,True) for wid,cmd in commands.items()
+                        if isinstance(cmd,list) and self._brave(wid)}
+            _script(_move_code(commands,fullscreen),'ion-window-place-'+uuid.uuid4().hex)
             return True
         except Exception:
             self.host.toast('KWin could not place that window. Open it from the sidebar.')

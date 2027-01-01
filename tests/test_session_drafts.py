@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 from unittest import TestCase, main
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'desktop'))
 from common import Api, STYLE, backend
@@ -13,7 +13,7 @@ from today import CAL, TASKS
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QToolButton
+from PyQt6.QtWidgets import QApplication, QToolButton, QWidget
 
 app = QApplication(['Workspace'])
 assert backend.DEV and app.platformName() == 'offscreen'
@@ -68,6 +68,139 @@ class SessionDrafts(TestCase):
     def assert_disposable(self):
         self.apply('Blank')
         self.assertFalse(self.desk.tiles)
+
+    def browser(self):
+        self.api.set('Browser', dict(browser='Built-in tabs', onlineSuggestions=False,
+                                     sites=[['Guide', 'guide.example.org']]))
+        self.enterContext(patch('browser_tabs.engine_available', return_value=True))
+        self.desk.open('Browser', True)
+        flush()
+        return self.desk.tiles['Browser'].body
+
+    def test_address_drafts_follow_tabs_through_parking_and_reordering(self):
+        browser = self.browser()
+        field = browser.address
+        browser.focus_url()
+        QTest.keyClicks(field, 'first draft')
+        field.setCursorPosition(3)
+        browser.new_tab()
+        self.assertEqual(field.text(), '')
+        QTest.keyClicks(field, 'second draft')
+        self.apply('Blank')
+        click(next(b for b in self.desk.buttons if b.name == 'Browser'))
+        click(self.desk.shelf.cards[0])
+        self.assertEqual((field.text(), field.cursorPosition()), ('first draft', 3))
+        browser.tabs.moveTab(0, 1)
+        self.assertEqual(field.text(), 'first draft')
+        browser.cycle(1)
+        self.assertEqual(field.text(), 'second draft')
+        browser.close_tab(1)
+        self.assertEqual(field.text(), 'second draft')
+        self.assertNotIn('draft', str(self.api.data))
+        browser.close_tab(0)
+        self.assertEqual(field.text(), '')
+        self.assert_disposable()
+
+    def web_page(self, browser):
+        class View(QWidget):
+            def setUrl(self, url):
+                self.url = Mock(return_value=url)
+                self.page = Mock()
+                self.history = Mock()
+                self.history().canGoBack.return_value = self.history().canGoForward.return_value = False
+                self.reload, self.back, self.forward = Mock(), Mock(), Mock()
+
+        with patch('browser_tabs.load_engine', return_value=(Mock(), View)), \
+                patch.object(browser, 'web_view', side_effect=View):
+            browser.navigate('example.org')
+        page = browser.stack.currentWidget()
+        browser.update_bar(page)
+        return page
+
+    def test_ctrl_w_resumes_an_edit_but_selects_an_unedited_address(self):
+        browser = self.browser()
+        field = browser.address
+
+        def open_and_close():
+            QTest.keyClick(field, Qt.Key.Key_T, Qt.KeyboardModifier.ControlModifier)
+            self.assertEqual(browser.tabs.count(), 2)
+            QTest.keyClick(field, Qt.Key.Key_W, Qt.KeyboardModifier.ControlModifier)
+            flush()
+            self.assertEqual(browser.tabs.count(), 1)
+            self.assertTrue(field.hasFocus())
+
+        browser.focus_url()
+        QTest.keyClicks(field, 'marin')
+        field.setCursorPosition(3)
+        open_and_close()
+        QTest.keyClicks(field, 'test')
+        self.assertEqual(field.text(), 'martestin')
+        field.setSelection(7, -4)
+        open_and_close()
+        self.assertEqual((field.selectedText(), field.cursorPosition()), ('test', 3))
+        QTest.keyClick(field, Qt.Key.Key_L, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(field.selectedText(), field.text())
+        page = self.web_page(browser)
+        browser.focus_url()
+        field.setCursorPosition(3)
+        open_and_close()
+        self.assertEqual(field.selectedText(), page.url().toString())
+
+    def test_background_close_and_unavailable_history_leave_typing_alone(self):
+        browser = self.browser()
+        browser.new_tab()
+        page = self.web_page(browser)
+        field = browser.address
+        browser.focus_url()
+        QTest.keyClicks(field, 'guide')
+        for key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            QTest.keyClick(field, key, Qt.KeyboardModifier.AltModifier)
+        page.back.assert_not_called()
+        page.forward.assert_not_called()
+        browser.close_tab(0)
+        self.assertTrue(field.hasFocus() and field.isModified())
+        QTest.keyClicks(field, 's')
+        self.assertEqual(field.text(), 'guides')
+
+    def test_background_close_keeps_fullscreen_page_and_edit(self):
+        browser = self.browser()
+        browser.new_tab()
+        page = self.web_page(browser)
+        browser.focus_url()
+        QTest.keyClicks(browser.address, 'keep this')
+        request = Mock()
+        request.toggleOn.return_value = True
+        request.origin.return_value = page.url()
+        browser.fullscreen(page, request)
+        request.accept.assert_called_once()
+        browser.close_tab(0)
+        self.assertIs(browser.video.view, page)
+        browser.video.finish()
+        self.assertIs(browser.stack.currentWidget(), page)
+        self.assertEqual(browser.address.text(), 'keep this')
+
+    def test_navigation_retires_only_the_current_address_edit(self):
+        browser = self.browser()
+        page = self.web_page(browser)
+        page.history().canGoBack.return_value = page.history().canGoForward.return_value = True
+        browser.update_bar(page)
+        field = browser.address
+        for command in ('reload', 'back', 'forward'):
+            browser.focus_url()
+            QTest.keyClicks(field, 'guide')
+            self.assertTrue(field.suggestions.popup.isVisible())
+            browser.action(command)
+            getattr(page, command).assert_called_once()
+            self.assertFalse(field.suggestions.popup.isVisible())
+            self.assertFalse(field.isModified())
+            browser.focus_url()
+            QTest.keyClicks(field, 'next edit')
+            browser.new_tab()
+            browser.cycle(-1)
+            browser.update_bar(page, preserve_draft=True)
+            self.assertEqual(field.text(), 'next edit')
+            self.assertTrue(field.isModified())
+            browser.close_tab(1)
 
     def test_task_drafts_keep_separate_due_dates(self):
         first, second, tasks = self.apply('Plan')

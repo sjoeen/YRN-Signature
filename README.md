@@ -39,6 +39,8 @@ A saved group remembers the app IDs, order and selected position. When several w
 | ![Horizon browser with a purple mountain landscape](docs/images/horizon.png) | ![Prism cursor set on dark and light surfaces](docs/images/prism.png) |
 | A Qt WebEngine browser with its own profile, reorderable tabs and a night landscape drawn with Qt. | A faceted cursor set with matching resize, selection, drag and busy states. |
 
+Horizon can also open pages in **Brave** and fit the new window to the Browser widget. A live desktop prefers installed Brave unless you’ve chosen another browser. Select the browser and search engine separately in **Settings → Widgets → Browser**. Search suggestions include local shortcuts and recent visits. Enable online suggestions there to include results from your search engine.
+
 ### Home in the window switcher
 
 ![Glass switcher showing the YRN Home tile over the purple desktop](docs/images/home.png)
@@ -49,9 +51,10 @@ Use **Alt+Tab** or swipe horizontally with three fingers to choose **Home**. Hom
 
 - **Desktop controls** bring audio, brightness, network, Bluetooth and app switching into a compact panel. Other windows stay interactive while it’s open.
 - The [Signature lock screen](docs/appearance.md#signature-lock-screen) pairs the YRN wallpaper with Plasma’s clock and unlock controls.
+- [Escapement Focus](docs/appearance.md#escapement-focus-sign-in) carries the animated YRN medallion from SDDM sign-in into the Plasma splash.
 - **Volume and brightness** share a silent Orbit indicator. [Setup and recovery](docs/workspace-controls.md) covers the indicator, notification frames and app themes.
-- **Fullscreen video** keeps the same tab and player running. Use the player’s fullscreen button or press **F** on YouTube, then press **Esc** to return.
-- **Spotify tempo** can estimate BPM from a short in-memory sample of the Spotify output. Pause playback or hide the widget to stop analysis.
+- **Fullscreen video** fills the current widget in built-in tabs and fitted Brave windows. Press **Esc** to return. Choose **Fill display** in Browser settings for monitor-wide playback.
+- **Spotify** opens the song, album or artist when you click a credit. The can makes one turn every eight beats. [Tempo and links](docs/workspace-controls.md#spotify-tempo) covers estimation, manual tempo and how missing IDs are resolved.
 - **Screenshots** support rectangle, freehand, window and full-screen capture through Qt and KDE Spectacle.
 - **Window previews** use the KDE portal and PipeWire. Choose a window to share and dismiss the preview to stop it.
 - **Offline dictation** uses Whisper locally. Review the transcript before sending it.
@@ -77,9 +80,14 @@ The [machine integration scripts](tools/) target an existing custom Plasma insta
 
 ## Keyboard and mouse
 
+Open **Apps → ⋯ → Shortcuts** to review or change the workspace keys. Choose **KDE shortcuts** there for global bindings.
+
 | Action | Default |
 | --- | --- |
 | Open apps | <kbd>Ctrl</kbd> + <kbd>K</kbd> |
+| Hide or restore widgets | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Space</kbd> |
+| Open controls in the workspace | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>C</kbd> |
+| Previous or next widget | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>←</kbd> or <kbd>→</kbd> |
 | Toggle the sidebar | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>S</kbd> |
 | Duplicate a widget | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>D</kbd> or middle-click its pin |
 | Switch windows | <kbd>Alt</kbd> + <kbd>Tab</kbd> or swipe horizontally with three fingers on a single desktop |
