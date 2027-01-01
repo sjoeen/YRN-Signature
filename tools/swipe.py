@@ -2,9 +2,12 @@
 """Manage only the three-finger KWin script owned by this installation."""
 import argparse
 import dbus
+import fcntl
+import hashlib
 from pathlib import Path
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -17,6 +20,10 @@ MAIN = 'contents/ui/main.qml'
 KEY = ('--file','kwinrc','--group','Plugins','--key', ID + 'Enabled')
 MANIFEST = {Path('metadata.json'), Path(MAIN), Path('contents'), Path('contents/ui')}
 MARKER = '.yrn-managed'
+# The previously shipped package has a marker but no record of the QML hash.
+PREVIOUS_MAIN = '7860f4f20143efb02432332b0f666be95a314447623837c6213e76b49e4495ac'
+# Refresh after testing a new gesture implementation in KWin.
+RELEASE_MAIN = 'addd04c4ed3f8a2a3f64f441f5864a5a21e76fbf6cfa3fb4366a428179516648'
 
 
 def get_key():
@@ -31,7 +38,7 @@ def set_key(enabled):
         raise RuntimeError('KWin script setting could not be saved.')
 
 
-def same_package():
+def same_package(*, previous=False):
     if TARGET.is_symlink() or not TARGET.is_dir():
         return False
     paths = list(TARGET.rglob('*'))
@@ -39,10 +46,87 @@ def same_package():
         return False
     if {p.relative_to(TARGET) for p in paths} != MANIFEST | {Path(MARKER)}:
         return False
+    if not all((TARGET / name).is_file() for name in (MARKER, 'metadata.json', MAIN)):
+        return False
     if (TARGET / MARKER).read_bytes() != ID.encode():
         return False
-    return all((TARGET / n).read_bytes()==(SOURCE / n).read_bytes()
-               for n in ('metadata.json', MAIN))
+    if (TARGET / 'metadata.json').read_bytes() != (SOURCE / 'metadata.json').read_bytes():
+        return False
+    data = (TARGET / MAIN).read_bytes()
+    return hashlib.sha256(data).hexdigest() == PREVIOUS_MAIN if previous else data == (SOURCE / MAIN).read_bytes()
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def update():
+    """Stage the managed gesture update without unloading any running scripts."""
+    from managed_update import replace_checked
+    state = Path(os.getenv('XDG_STATE_HOME') or Path.home() / '.local/state') / ID
+    path = TARGET / MAIN
+    if state.is_relative_to(TARGET):
+        raise RuntimeError('The gesture backup cannot be inside the installed package.')
+    for p in (state, path):
+        if (not p.is_absolute() or not p.is_relative_to(Path.home()) or '..' in p.parts
+                or any(d.is_symlink() for d in (p, *p.parents))):
+            raise RuntimeError('Expected local, unlinked KDE files in this home.')
+    fd = os.open(TARGET, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if get_key() != 'true':
+            raise RuntimeError('Expected an enabled swipe installation.')
+        data = (SOURCE / MAIN).read_bytes()
+        if hashlib.sha256(data).hexdigest() != RELEASE_MAIN:
+            raise RuntimeError('Gesture source does not match this release.')
+        if same_package():
+            return
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+                or not same_package(previous=True)):
+            raise RuntimeError('Unrecognized swipe installation. No changes made.')
+        state.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if state.stat().st_uid != os.getuid() or state.stat().st_mode & 0o077:
+            raise RuntimeError('Expected a private swipe backup directory.')
+        original = path.read_bytes()
+        if hashlib.sha256(original).hexdigest() != PREVIOUS_MAIN:
+            raise RuntimeError('Gesture file changed before backup.')
+        with tempfile.NamedTemporaryFile(dir=state, prefix='.partial-') as backup:
+            backup.write(original)
+            backup.flush()
+            os.fchmod(backup.fileno(), 0o400)
+            os.fsync(backup.fileno())
+            saved = state / ('before-' + Path(backup.name).name.removeprefix('.partial-') + '.qml')
+            os.link(backup.name, saved)
+        sync_dir(state)
+        print('Gesture backup', saved, flush=True)
+        # Stage outside the package so its exact manifest can be checked again.
+        with tempfile.TemporaryDirectory(dir=TARGET.parent) as tmp:
+            draft = Path(tmp) / 'main.qml'
+            with draft.open('xb') as dest:
+                dest.write(data)
+                dest.flush()
+                os.fchmod(dest.fileno(), info.st_mode & 0o777)
+                os.fsync(dest.fileno())
+            if get_key() != 'true' or not same_package(previous=True):
+                raise RuntimeError('Swipe installation changed during update.')
+            current, archived = path.lstat(), saved.lstat()
+            if (not os.path.samestat(info, current) or info.st_ctime_ns != current.st_ctime_ns
+                    or current.st_nlink != 1 or current.st_mode != info.st_mode
+                    or archived.st_mode != stat.S_IFREG | 0o400 or archived.st_uid != os.getuid()
+                    or archived.st_nlink != 1 or saved.read_bytes() != original):
+                raise RuntimeError('Gesture installation or backup changed during update.')
+            replace_checked(draft, path, original, data, info)
+            try:
+                sync_dir(path.parent)
+            except OSError as exc:
+                raise RuntimeError(f'Gesture update installed but could not be synced. Backup: {saved}') from exc
+    finally:
+        os.close(fd)
 
 
 def wait_loaded(manager, expected):
@@ -123,11 +207,15 @@ def restore(bus, manager):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=('apply','restore','status'))
+    parser.add_argument('action',choices=('apply','restore','status','update'))
     action=parser.parse_args().action
     if os.geteuid()==0:
         raise SystemExit('Run as the signed-in desktop user.')
     os.umask(0o077)
+    if action == 'update':
+        update()
+        print('Gesture script ready for the next sign-in.')
+        return
     bus = dbus.SessionBus(private=True)
     try:
         manager = dbus.Interface(bus.get_object('org.kde.KWin','/Scripting',introspect=False),'org.kde.kwin.Scripting')

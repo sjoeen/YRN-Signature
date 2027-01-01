@@ -11,20 +11,84 @@ KWin.TabBoxSwitcher {
         "ion-workspace/current/assets/workspace.png")
     property string homeId: ""
     property string startedOn: ""
+    property string selectedHomeId: ""
+    property int cycle: 0
+    property var previewHome: null
+    property var pendingHome: null
+
+    function availableHome(context) {
+        const home = context?.window
+        if (!home || home.deleted || home.hidden || home.minimized || home.lockScreen || home.modal ||
+            !home.normalWindow || !home.wantsInput || home.objectName !== "yrn-signature-home" ||
+            !home.output || home.output !== context.output ||
+            context.desktop !== KWin.Workspace.currentDesktop ||
+            context.activity !== KWin.Workspace.currentActivity)
+            return false
+        const windows = KWin.Workspace.stackingOrder
+        return windows.indexOf(home) >= 0 && !windows.some(w =>
+            !w.deleted && !w.hidden && !w.minimized &&
+            (w.lockScreen || (w.modal && (w.pid === home.pid || w.transientFor === home))))
+    }
+
+    onAboutToHide: {
+        // The grid is gone by the deferred focus check. A click on a widget
+        // after dismissing another tile must not count as selecting Home.
+        switcher.selectedHomeId = loader.object?.homeSelected ? homeId : ""
+        // KWin 6.7 consumes Escape before QML gets the key. When Home already
+        // has focus, allow KWin's acceptance to activate it again. On Escape
+        // no activation follows and we can restore focus without a reveal.
+        if (switcher.noModifierGrab || !switcher.selectedHomeId ||
+            homeId !== startedOn || !availableHome(switcher.previewHome) ||
+            KWin.Workspace.activeWindow !== switcher.previewHome.window) return
+        switcher.pendingHome = switcher.previewHome
+        KWin.Workspace.activeWindow = null
+        if (KWin.Workspace.activeWindow) switcher.pendingHome = null
+    }
+
     onVisibleChanged: {
         if (visible) {
+            ++switcher.cycle
+            switcher.selectedHomeId = ""
+            // A second switcher can open before the deferred focus check.
+            // Keep any unresolved cancellation until that preview also ends.
+            if (KWin.Workspace.activeWindow) switcher.pendingHome = null
             const home = KWin.Workspace.stackingOrder.find(w => w.objectName === "yrn-signature-home")
+            // Do not move a selection to a different output or desktop if
+            // the workspace changes while the grid is open or closing.
+            switcher.previewHome = home ? { window: home, output: home.output,
+                desktop: KWin.Workspace.currentDesktop, activity: KWin.Workspace.currentActivity } : null
             homeId = String(home?.internalId ?? "")
             startedOn = String(KWin.Workspace.activeWindow?.internalId ?? "")
         } else {
             // KWin first dismisses the grid, then activates the chosen window.
-            // Escape leaves focus unchanged and must leave all apps visible.
+            const selected = switcher.selectedHomeId
+            const preview = switcher.previewHome
+            switcher.previewHome = null
+            if (!selected && !switcher.pendingHome) return
             const before = startedOn
+            const closing = switcher.cycle
             Qt.callLater(function() {
-                const w = KWin.Workspace.activeWindow
-                if (!switcher.visible && w && w.objectName === "yrn-signature-home" &&
-                    String(w.internalId) !== before)
-                    w.objectName = "yrn-signature-home-reveal"
+                if (switcher.visible || closing !== switcher.cycle) return
+                const active = KWin.Workspace.activeWindow
+                const pending = switcher.pendingHome
+                switcher.pendingHome = null
+                if (pending) {
+                    const home = pending.window
+                    if ((active && active !== home) || !availableHome(pending)) return
+                    if (!active) {
+                        // The observer must not mistake the restored focus for a quick Alt+Tab.
+                        home.objectName = "yrn-signature-home-cancel"
+                        try { KWin.Workspace.activeWindow = home }
+                        finally {
+                            if (home && !home.deleted && home.objectName === "yrn-signature-home-cancel")
+                                home.objectName = "yrn-signature-home"
+                        }
+                        return
+                    }
+                }
+                if (selected && active === preview?.window && availableHome(preview) &&
+                    (pending || selected !== before))
+                    active.objectName = "yrn-signature-home-reveal"
             })
         }
     }
@@ -38,6 +102,7 @@ KWin.TabBoxSwitcher {
     }
     component GlassDialog: PlasmaCore.Dialog {
         property alias selectedIndex: grid.currentIndex
+        readonly property bool homeSelected: grid.currentItem?.home ?? false
         location: PlasmaCore.Types.Floating
         flags: Qt.Popup | Qt.X11BypassWindowManagerHint
         backgroundHints: PlasmaCore.Dialog.NoBackground
@@ -121,9 +186,13 @@ KWin.TabBoxSwitcher {
                     Accessible.name: title
                     Accessible.role: Accessible.ListItem
                     Accessible.selected: selected
-                    Accessible.onPressAction: grid.model.activate(index)
+                    function activateTile() {
+                        grid.currentIndex = index
+                        grid.model.activate(index)
+                    }
+                    Accessible.onPressAction: activateTile()
                     onClicked: {
-                        if (switcher.noModifierGrab || selected) grid.model.activate(index)
+                        if (switcher.noModifierGrab || selected) activateTile()
                         else grid.currentIndex = index
                     }
                     Rectangle {

@@ -20,6 +20,8 @@ keyboard = (root / 'tools/native/kwin/tabbox/yrn-glass-home/contents/ui/main.qml
 swipe = (root / 'tools/yrn-window-swipe/contents/ui/main.qml').read_text()
 # QML owns the visual surfaces. Execute its real dispatch code, including the
 # deferred Alt+Tab handler and the gesture preview / cancellation branches.
+home_helpers = keyboard[keyboard.index('    function availableHome('):keyboard.index('    onAboutToHide: {')]
+on_hiding = keyboard.split('onAboutToHide: {', 1)[1].split('\n    }', 1)[0]
 on_visible = keyboard.split('onVisibleChanged: {', 1)[1].split('\n    }', 1)[0]
 gestures = (swipe[swipe.index('function dismiss('):swipe.index('    Timer {', swipe.index('function dismiss('))]
             + swipe[swipe.index('function eligible('):swipe.index('    SwipeGestureHandler {')])
@@ -31,12 +33,13 @@ function signal() {
     return {connect: f => slots.push(f), fire: arg => slots.forEach(f => f(arg))}
 }
 const ION_PID = 100, ION_BUS = 'test', ION_PATH = '/test';
-const activations = [];
+const activations = [], readiness = [];
 let shown = 0;
 function callDBus(destination, path, iface, method, value) {
     expect(destination === ION_BUS && path === ION_PATH &&
            iface === 'org.ionworkspace.WindowObserver', 'untargeted notification');
     if (method === 'Activation') activations.push(value);
+    if (method === 'HomeReady') readiness.push(value);
     if (method === 'HomeShown') {
         expect(arguments.length === 4, 'unexpected Home payload');
         ++shown;
@@ -91,16 +94,31 @@ const home = client('desktop', {pid:ION_PID, desktopFileName:'ion-workspace', ca
 const editor = client('editor');
 workspace.activeWindow = editor;
 
-const Workspace = workspace, KWin = {Workspace}, switcher = {visible:false};
+const Workspace = workspace, KWin = {Workspace};
+const switcher = {visible:false, cycle:0, selectedHomeId:'', previewHome:null, pendingHome:null,
+                  noModifierGrab:false};
+const loader = {object:{homeSelected:false}};
 let later = [], visible = false, homeId = '', startedOn = '';
 const Qt = {callLater: f => later.push(f), rect: () => ({})};
-function altTab(target) {
+function showSwitcher() {
     visible = switcher.visible = true;
     visibilityChanged();
+}
+function hideSwitcher(target, highlighted = target) {
+    // Escape dismisses the same highlighted tile without committing it.
+    loader.object.homeSelected = highlighted?.objectName === marker;
+    aboutToHide();
+    // The dialog is destroyed before the deferred focus check.
+    loader.object.homeSelected = false;
     visible = switcher.visible = false;
     visibilityChanged();
     if (target) workspace.activeWindow = target;
-    later.splice(0).forEach(f => f());
+}
+function flushCallbacks() { later.splice(0).forEach(f => f()) }
+function altTab(target, highlighted = target) {
+    showSwitcher();
+    hideSwitcher(target, highlighted);
+    flushCallbacks();
 }
 function timer() { return {running:false, restart(){this.running=true}, stop(){this.running=false}} }
 const fade = timer(), hide = timer(), reset = timer(), logo = '', qsTr = s => s;
@@ -113,6 +131,7 @@ class Home(unittest.TestCase):
     def check(self, scenario):
         engine = QJSEngine()
         source = '\n'.join([model, 'function install() {', wl._OBSERVE, '}',
+                            home_helpers, 'function aboutToHide() {', on_hiding, '}',
                             'function visibilityChanged() {', on_visible, '}',
                             gestures, scenario])
         result = engine.evaluate(source, self.id())
@@ -133,6 +152,139 @@ class Home(unittest.TestCase):
             expect(activations.length === 1 && activations[0] === true, 'missing focus notification');
         """)
 
+    def test_reselect_focused_home_or_cancel(self):
+        self.check("""
+            const pin = client('pin', {keepAbove:true, skipTaskbar:true, skipSwitcher:true});
+            const hidden = client('hidden', {minimized:true});
+            install();
+            workspace.activeWindow = home;  // A click on an exposed widget.
+            let restoredAs = '';
+            workspace.windowActivated.connect(w => { if (w === home) restoredAs = w.objectName });
+            altTab(null, home);
+            expect(restoredAs === marker + '-cancel' && home.active && home.objectName === marker,
+                   'Escape failed to restore ordinary focus');
+            expect(activations.pop() === false, 'Escape could still trigger a quick Home switch');
+            expect(!shown && !editor.changes && !pin.changes, 'Escape revealed Home');
+            altTab(home);
+            expect(shown === 1 && home.active && editor.minimized && pin.minimized,
+                   'explicitly reselected Home remained covered');
+            altTab(editor);
+            expect(editor.active && !editor.minimized && !pin.minimized && pin.keepAbove &&
+                   !hidden.changes, 'wrong windows restored');
+        """)
+
+    def test_widget_click_after_dismissing_other_tile(self):
+        self.check("""
+            const peer = client('peer');
+            install();
+            // A prior Home selection must not carry over to the next grid.
+            altTab(home);
+            altTab(editor);
+            for (const target of [null, peer]) {
+                showSwitcher();
+                hideSwitcher(target, peer);
+                workspace.activeWindow = home;
+                flushCallbacks();
+                expect(home.active && shown === 1 && editor.changes === 2 && peer.changes === 2,
+                       'widget click after Escape or a different selection revealed Home');
+                workspace.activeWindow = editor;
+            }
+        """)
+
+    def test_reselection_leaves_blocked_home_and_previews_alone(self):
+        self.check("""
+            install();
+            workspace.activeWindow = home;
+            let changes = 0;
+            workspace.windowActivated.connect(() => ++changes);
+            switcher.noModifierGrab = true;
+            altTab(null, home);
+            switcher.noModifierGrab = false;
+            const lock = client('lock', {lockScreen:true});
+            altTab(null, home);
+            lock.hidden = true;
+            client('modal', {dialog:true, modal:true, transientFor:home});
+            altTab(null, home);
+            expect(!changes && home.active && !editor.changes && !shown,
+                   'temporarily unfocused a blocked Home or a preview');
+        """)
+
+    def test_selection_stays_on_the_previewed_output_desktop_and_activity(self):
+        for change in (
+            'home.output = 2', 'workspace.currentDesktop = 2',
+            'workspace.currentActivity = "play"', 'home.hidden = true',
+            'client("locker", {lockScreen:true})',
+            'client("modal", {pid:ION_PID, dialog:true, modal:true})',
+        ):
+            for before_hide in (True, False):
+                with self.subTest(change=change, before_hide=before_hide):
+                    self.check("""
+                        install();
+                        const other = client('other output', {output:2});
+                        const away = client('other desktop', {desktops:[2]});
+                        const off = client('other activity', {activities:['play']});
+                        showSwitcher();
+                    """ + (change + ';' if before_hide else '') + """
+                        hideSwitcher(home);
+                    """ + ('' if before_hide else change + ';') + """
+                        flushCallbacks();
+                        expect(!shown && !editor.changes && !other.changes &&
+                               !away.changes && !off.changes, 'stale selection hid windows');
+                    """)
+
+    def test_cancel_does_not_reactivate_stale_or_blocked_home(self):
+        for change in (
+            'home.deleted = true', 'clients.splice(clients.indexOf(home), 1)',
+            'home.hidden = true', 'home.wantsInput = false', 'home.output = 2',
+            'home.objectName = "other"', 'workspace.currentDesktop = 2',
+            'workspace.currentActivity = "play"', 'workspace.activeWindow = editor',
+            'client("locker", {lockScreen:true})',
+            'workspace.activeWindow = client("locker", {lockScreen:true})',
+            'client("modal", {pid:ION_PID, dialog:true, modal:true})',
+            'client("portal", {dialog:true, modal:true, transientFor:home})',
+        ):
+            with self.subTest(change=change):
+                self.check("""
+                    install();
+                    workspace.activeWindow = home;
+                    showSwitcher();
+                    hideSwitcher(null, home);
+                    expect(!workspace.activeWindow, 'expected a pending cancellation');
+                """ + change + """;
+                    const before = workspace.activeWindow;
+                    flushCallbacks();
+                    expect(workspace.activeWindow === before && !shown && !editor.changes,
+                           'late cancellation changed focus or visibility');
+                """)
+
+    def test_reselection_during_overlapping_switchers(self):
+        self.check("""
+            install();
+            workspace.activeWindow = home;
+            showSwitcher();
+            hideSwitcher(null, home);
+            showSwitcher();
+            flushCallbacks();
+            expect(!workspace.activeWindow && !shown, 'reactivated Home during next preview');
+            hideSwitcher(null, editor);
+            flushCallbacks();
+            expect(home.active && !shown && !editor.changes, 'second Escape lost original focus');
+
+            showSwitcher();
+            hideSwitcher(null, home);
+            showSwitcher();
+            hideSwitcher(editor);
+            flushCallbacks();
+            expect(editor.active && !shown && !editor.changes, 'stole the next selection');
+            workspace.activeWindow = home;
+            showSwitcher();
+            hideSwitcher(null, home);
+            showSwitcher();
+            hideSwitcher(home);
+            flushCallbacks();
+            expect(home.active && shown === 1 && editor.minimized, 'missed the next selection');
+        """)
+
     def test_swipe_from_horizon_and_back(self):
         self.check("""
             install();
@@ -151,6 +303,35 @@ class Home(unittest.TestCase):
             expect(!editor.minimized && !hidden.changes, 'wrong windows restored');
             expect(shown === 1 && activations.pop() === false, 'wrong return signal');
         """)
+
+    def test_swipe_does_not_steal_focus_from_locker_during_restore(self):
+        for returning in (False, True):
+            with self.subTest(returning=returning):
+                self.check("""
+                    install();
+                    const returning = """ + ('true' if returning else 'false') + """;
+                    const locker = client('locker', {lockScreen:true, hidden:true});
+                    if (returning) altTab(home);
+                    else {
+                        home.minimizable = true;
+                        home.minimized = true;
+                    }
+                    const target = returning ? editor : home;
+                    const direction = returning ? 1 : -1;
+                    drag(direction, 0.75);
+                    expect(tiles[selection].id === target.internalId, 'wrong preview');
+                    onMinimize = w => {
+                        if (w === target) {
+                            // A KWin window can lack the EffectWindow lockScreen flag.
+                            if (returning) delete locker.lockScreen;
+                            locker.hidden = false;
+                            workspace.activeWindow = locker;
+                        }
+                    };
+                    step(direction);
+                    expect(locker.active && !tiles.length && !hide.running, 'swipe overrode locker');
+                    expect(shown === Number(returning), 'revealed Home after locking');
+                """)
 
     def test_focused_home_behind_fullscreen_player(self):
         self.check("""
@@ -184,6 +365,25 @@ class Home(unittest.TestCase):
             workspace.activeWindow = home;
             expect(!shown && !editor.changes && !partial.changes && !hidden.changes && !second.changes,
                    'ordinary focus hid apps');
+        """)
+
+    def test_hidden_clients_and_visibility_changes_during_restore(self):
+        self.check("""
+            const hidden = client('hidden', {hidden:true});
+            const hiddenDialog = client('hidden dialog', {hidden:true, transientFor:editor});
+            const prior = client('already minimized', {hidden:true, minimized:true});
+            const video = client('fullscreen', {fullScreen:true});
+            install();
+            onMinimize = w => {
+                if (w === editor) hiddenDialog.minimized = w.minimized;
+                if (w === video) video.hidden = video.minimized;
+            };
+            altTab(home);
+            expect(editor.minimized && video.minimized && video.hidden, 'visible client missed');
+            expect(!hidden.changes && !hiddenDialog.minimized && !prior.changes, 'tucked a hidden client');
+            altTab(editor);
+            expect(!editor.minimized && !video.minimized && !video.hidden, 'failed to restore');
+            expect(!hidden.changes && !hiddenDialog.minimized && !prior.changes, 'changed prior state');
         """)
 
     def test_transient_dialog_cascade(self):
@@ -276,7 +476,7 @@ class Home(unittest.TestCase):
                 client('sticky', {onAllDesktops:true, desktops:[]})];
             const untouched = [client('already minimized', {minimized:true}),
                 client('different output', {output:2}), client('different desktop', {desktops:[2]}),
-                client('other activity', {activities:['play']}), client('locked', {lockScreen:true}),
+                client('other activity', {activities:['play']}), client('locked', {lockScreen:true, hidden:true}),
                 client('special', {specialWindow:true}), client('popup', {popupWindow:true}),
                 client('dead', {deleted:true}), client('controls', {pid:ION_PID, caption:'Desktop controls'})];
             install();
@@ -313,15 +513,40 @@ class Home(unittest.TestCase):
             for (const w of [editor, second, last]) expect(!w.minimized, 'left minimized: ' + w.caption);
         """)
 
+    def test_lock_takes_focus_during_reveal_or_restore(self):
+        for restoring in (False, True):
+            with self.subTest(restoring=restoring):
+                self.check("""
+                    install();
+                    const restoring = """ + ('true' if restoring else 'false') + """;
+                    if (restoring) altTab(home);
+                    const locker = client('locker', {lockScreen:true, hidden:true});
+                    onMinimize = w => {
+                        if (w !== editor) return;
+                        locker.hidden = false;
+                        workspace.activeWindow = locker;
+                    };
+                    altTab(restoring ? editor : home);
+                    expect(locker.active && shown === Number(restoring), 'overrode the screen locker');
+                    onMinimize = () => {};
+                    locker.hidden = true;
+                    workspace.activeWindow = editor;
+                    expect(editor.active && !editor.minimized, 'failed to restore after unlocking');
+                """)
+
     def links(self):
         # Invoke the real receiver and generated script, never the session bus.
         host = QObject()
         self.addCleanup(sip.delete, host)
         with patch.object(wl.backend, 'DEV', True):
             links = wl.WindowLinks(host)
-        links.live = links._watching = True
+        links.live = links._registered = links._watching = True
+        links._bus = Mock()
+        links._bus.baseService.return_value = ':1.1'
+        links._bus.call.return_value.arguments.return_value = [False]
         links.receiver = wl._Receiver(links)
         links.receiver.activated.connect(links._activated)
+        links.receiver.homeReady.connect(links._home_available)
         script = self.enterContext(patch.object(wl, '_script'))
         self.enterContext(patch.object(wl.os, 'getpid', return_value=100))
         return links, script
@@ -350,14 +575,76 @@ class Home(unittest.TestCase):
                 }
                 quick();
                 expect(editor.active && !shown, 'late action stole focus');
+                const locker = client('locker', {lockScreen:true});
+                workspace.activeWindow = locker;
+                quick();
+                expect(locker.active && !editor.changes && !shown, 'quick switch overrode the lock');
+                locker.hidden = true;
                 workspace.activeWindow = home;
                 quick();
                 expect(home.active && editor.minimized && shown === 1, 'quick switch missed Home');
             """)
             script.reset_mock()
 
+    def test_window_cycle_release_before_activation(self):
+        links, script = self.links()
+        action = 'Walk Through Windows'
+        # KWin can process both keys in one batch, then deliver the focus event.
+        links._shortcut('kwin', action, 0)
+        links._walk_released('kwin', action, 0)
+        links.receiver.Activation(True)
+        script.assert_called_once()
+        script.reset_mock()
+        # An Escape followed by a desktop click can fit inside the original
+        # 25 ms timer. The release ends this cycle before the click arrives.
+        links._shortcut('kwin', action, 0)
+        QTest.qWait(10)
+        links._walk_released('kwin', action, 0)
+        links.receiver.Activation(True)
+        script.assert_not_called()
+        links._shortcut('kwin', action, 0)
+        links._walk_released('kwin', action, 0)
+        links._lock_changed(True)
+        links.receiver.Activation(True)
+        script.assert_not_called()
+
+    def test_delayed_window_cycle(self):
+        links, script = self.links()
+        forward = 'Walk Through Windows'
+        reverse = forward + ' (Reverse)'
+        for action, wrong in ((forward, reverse), (reverse, forward)):
+            links._shortcut('kwin', action, 0)
+            QTest.qWait(links._walk.interval() + 15)
+            links.receiver.Activation(True)
+            links._walk_released('kwin', wrong, 0)
+            links._walk_released('other', action, 0)
+            script.assert_not_called()
+            with patch.object(links, 'reveal_home', wraps=links.reveal_home) as reveal:
+                links._walk_released('kwin', action, 0)
+                links._walk_released('kwin', action, 0)
+                reveal.assert_called_once_with(activate=False)
+            script.assert_called_once()
+            script.reset_mock()
+
+    def test_delayed_window_cycle_interrupted(self):
+        links, script = self.links()
+        action = 'Walk Through Windows'
+        for interrupt in (lambda: links.receiver.Activation(False),
+                          lambda: links._lock_changed(True),
+                          lambda: links._owner(wl._SERVICE, ':1.2', ''),
+                          lambda: QTest.qWait(links._walk.interval() + 15)):
+            links._shortcut('kwin', action, 0)
+            links._walk.stop()  # Simulate expiry before the switcher appears.
+            links.receiver.Activation(True)
+            interrupt()
+            links._watching = True  # The observer may have reconnected.
+            links._walk_released('kwin', action, 0)
+            links.receiver.Activation(True)
+            script.assert_not_called()
+
     def test_launcher_reveal_and_lock(self):
         links, script = self.links()
+        links.receiver.HomeReady(True)
         surface = Mock(links=links)
         state = Path(self.enterContext(TemporaryDirectory()))
         (state / 'reveal').touch()
@@ -375,14 +662,100 @@ class Home(unittest.TestCase):
             workspace.activeWindow = locked;
             launch();
             expect(locked.active && !editor.changes && !shown, 'launcher activated during lock');
+            // A regular Workspace can be minimized. The locker can take
+            // focus synchronously while KWin restores that window.
+            workspace.activeWindow = editor;
+            locked.hidden = true;
+            home.minimizable = true;
+            home.minimized = true;
+            onMinimize = w => {
+                if (w !== home) return;
+                locked.hidden = false;
+                workspace.activeWindow = locked;
+            };
+            launch();
+            expect(locked.active && !editor.changes && !shown, 'launcher overrode a new lock');
+            onMinimize = () => {};
+            locked.hidden = true;
             workspace.activeWindow = editor;
             launch();
             expect(home.active && editor.minimized && shown === 1, 'launcher did not uncover Home');
         """)
         script.reset_mock()
-        for links.live, links._watching in [(False, True), (True, False)]:
+        for links.live, links._registered in [(False, True), (True, False)]:
             self.assertFalse(links.reveal_home())
         script.assert_not_called()
+
+    def test_explicit_launch_before_observer_and_home(self):
+        links, script = self.links()
+        links._watching = False
+        state = Path(self.enterContext(TemporaryDirectory()))
+        surface = Mock(links=links)
+        (state / 'reveal').touch()
+        watch_requests(links, surface, state, False)
+        app.processEvents()
+        self.assertFalse((state / 'reveal').exists())
+        surface.toast.assert_not_called()
+        script.assert_not_called()
+        # KWin can first appear during login, and activate an unrelated app
+        # while our own Wayland surface is still waiting for its caption.
+        links._owner(wl._SERVICE, '', ':1.2')
+        links.refresh()
+        self.assertEqual(script.call_count, 1)
+        self.assertEqual(script.call_args.args[1:], (wl._PLUGIN, True))
+        script.reset_mock()
+        links.receiver.Activation(False)
+        links.receiver.HomeReady(False)
+        script.assert_not_called()
+        links.receiver.HomeReady(True)
+        script.assert_called_once()
+        self.check("""
+            clients.splice(clients.indexOf(home), 1);
+            install();
+            expect(!readiness.length && editor.active && !shown, 'revealed before mapping');
+            const regular = client('surface', {pid:ION_PID, desktopFileName:'ion-workspace'});
+            expect(!readiness.length, 'premature ready signal');
+            regular.caption = 'Workspace';
+            regular.captionChanged.fire();
+            expect(readiness.length === 1 && readiness[0] && editor.active && !shown, 'wrong readiness');
+            function launch() {
+        """ + script.call_args.args[0] + """
+            }
+            launch();
+            expect(regular.active && editor.minimized && shown === 1, 'startup request was lost');
+            workspace.windowRemoved.fire(regular);
+            expect(readiness.length === 2 && !readiness[1], 'stale Home registration');
+        """)
+        links.receiver.HomeReady(False)
+        links.receiver.HomeReady(True)
+        script.assert_called_once()
+
+    def test_premap_expiry_lock_and_ordinary_startup(self):
+        links, script = self.links()
+        links.receiver.HomeReady(True)
+        links.receiver.HomeReady(False)
+        links._bus.call.assert_not_called()
+        script.assert_not_called()
+        links._launch_wait.setInterval(30)
+        self.assertTrue(links.reveal_home())
+        QTest.qWait(70)
+        links.receiver.HomeReady(True)
+        links.receiver.HomeReady(False)
+        self.assertTrue(links.reveal_home())
+        links._lock_changed(True)
+        links._lock_changed(False)
+        links.receiver.HomeReady(True)
+        script.assert_not_called()
+        links._bus.call.return_value.arguments.return_value = [True]
+        self.assertFalse(links.reveal_home())
+        msg, = links._bus.call.call_args.args
+        self.assertFalse(msg.autoStartService())
+        self.assertEqual(msg.member(), 'GetActive')
+        script.assert_not_called()
+        # A private compositor can run without a locker service.
+        links._bus.call.return_value.errorName.return_value = 'org.freedesktop.DBus.Error.ServiceUnknown'
+        self.assertTrue(links.reveal_home())
+        script.assert_called_once()
 
 
 if __name__ == '__main__':

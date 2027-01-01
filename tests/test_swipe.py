@@ -30,7 +30,7 @@ function client(index){return {caption:"App "+index,icon:"App"+index,normalWindo
 function expect(cond,explanation){if(!cond)throw new Error(explanation)}
 """ + logic + """
 var n=0
-for(const k of ['deleted','specialWindow','popupWindow','skipSwitcher','skipTaskbar']){
+for(const k of ['deleted','specialWindow','popupWindow','skipSwitcher','skipTaskbar','lockScreen']){
     let c=client(10)
     c[k]=true
     expect(!eligible(c),k)
@@ -93,7 +93,14 @@ Workspace.desktops=[1];Workspace.isEffectActive=function(){return true}
 step(1);expect(!tiles.length && !hide.running && Workspace.activeWindow===b,'overview conflict')
 Workspace.isEffectActive=function(){return false}
 b.lockScreen=true;step(1);expect(!tiles.length && !hide.running && Workspace.activeWindow===b,'screen lock')
-b.lockScreen=false;a.minimized=true;step(1)
+b.lockScreen=false;
+const locker=client(3)
+locker.lockScreen=true
+Workspace.stackingOrder.push(locker)
+drag(1,0.5);step(1)
+expect(!tiles.length && !hide.running && Workspace.activeWindow===b,'visible locker before focus')
+locker.hidden=true
+a.minimized=true;step(1)
 expect(Workspace.activeWindow===a && !a.minimized,'restore')
 Workspace.stackingOrder=[a];step(-1)
 expect(Workspace.activeWindow===a,'removed client')

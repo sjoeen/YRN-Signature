@@ -16,7 +16,7 @@ The [design slider](choose.html) opens on the selected mix. Use **Reset mix** to
 
 The window list adds a **Home** tile for the managed desktop. The tile works with both the Wayland bottom layer and the regular window Qt can create for a native browser surface. A normal click on a desktop widget leaves other windows alone.
 
-Choose **Home** in the Glass grid to minimize visible apps on its output, including fullscreen video and windows set to stay on top. Selecting an application restores the windows that Home minimized. Previously minimized windows stay minimized unless selected. With multiple virtual desktops the horizontal gesture remains available to Plasma. **Alt+Tab** still includes Home.
+Choose **Home** in the Glass grid to minimize visible apps on its output, including fullscreen video and windows set to stay on top. This also works if a widget has focus and you cycle back to Home. **Escape** cancels the selection. Selecting an application restores the windows that Home minimized. Previously minimized windows stay minimized unless selected. With multiple virtual desktops the horizontal gesture remains available to Plasma. **Alt+Tab** still includes Home.
 
 On Home, **Alt+F4** offers sleep, restart, shut down and log out. Each needs a separate confirmation. In another application, **Alt+F4** follows that application's own close handling.
 
@@ -31,11 +31,37 @@ The [Signature wallpaper](../tools/lockscreen.png) leaves space for the native P
 
 Run `/usr/bin/python3 -B tools/lockscreen.py restore` to return to the previous wallpaper. Keep the private backup under `~/.local/state/yrn-lockscreen/` until then. If the wallpaper was edited later, the tool reports the conflict and preserves your changes.
 
+## Escapement Focus sign-in
+
+The sign-in screen and lock screen are separate. The SDDM theme provides the clock, account and session selectors, keyboard layout, password field and power controls. SDDM handles authentication. Plasma’s KSplash animates the medallion into the sidebar over a soft color fade. The splash never captures the desktop. Plasma may finish startup before the flight ends. Reduced motion in the session uses a short fade.
+
+Apply the splash as the desktop user. Installing the login screen itself requires an administrator and affects all SDDM users. These commands expect Plasma 6, the Qt 6 SDDM greeter, and the existing Kubuntu theme directories.
+
+```sh
+/usr/bin/python3 -I -B tools/login.py apply-splash
+/usr/bin/python3 -I -B tools/login.py verify-splash
+sudo /usr/bin/python3 -I -B tools/login.py apply-greeter
+sudo /usr/bin/python3 -I -B tools/login.py verify-greeter
+```
+
+The next new login session uses the theme. Restarting SDDM ends running desktop sessions. The installer leaves it running. Keep the backups in `~/.local/state/yrn-login/` and `/var/lib/yrn-login/`. The system selector is `/etc/sddm.conf.d/90-yrn.conf`. Restore the system theme separately from the desktop rollback, from a text console if needed.
+
+```sh
+sudo /usr/bin/python3 -I -B tools/login.py restore-greeter
+/usr/bin/python3 -I -B tools/login.py restore-splash
+```
+
 ## Install order on this Kubuntu setup
 
 The native integration is opt-in and per-user. Use KDE Plasma 6.7 with Wayland, KWin, Plasma audio, PowerDevil, the Konsole part and distribution PyQt6. Review the tools in this repository before applying them. Save any in-progress widget work before restarting the workspace.
 
 For a desktop-only update, [stage the package for the next start](architecture.md#machine-integration) with `tools/deploy.py --next-login`.
+
+If Glass is already installed and only the Home switcher has changed, run `/usr/bin/python3 -B tools/appearance.py update-switcher` alongside that desktop update. This verifies the managed assets, backs up the existing switcher and installation record under `~/.local/state/yrn-appearance/before-switcher-*/`, then stages the new switcher for the next sign-in. It leaves the running compositor and current preferences alone.
+
+If a power loss interrupts the paired switcher update, restore both `main.qml` and `initial.json` from the same snapshot before retrying. Their destinations are `~/.local/share/kwin/tabbox/yrn-glass-home/contents/ui/main.qml` and `~/.local/state/yrn-appearance/initial.json`.
+
+For the existing three-finger script from the previous release, run `/usr/bin/python3 -B tools/swipe.py update`. This backs up the known original QML under `~/.local/state/yrn-window-swipe/` and stages its replacement for the next sign-in. To undo just this update, put the saved QML back at `~/.local/share/kwin/scripts/yrn-window-swipe/contents/ui/main.qml` before signing in again. The update preserves the running KWin script and the current gesture setting.
 
 When upgrading KWin integrations, stop the managed workspace first so that KWin can remove its session-only window listener. Keep the original tools until the upgrade is complete. If an existing managed package differs, restore that package with its matching earlier tool before applying its replacement. Preserve later personal edits when a tool flags a conflict. Register the persistent swipe script **before** starting the workspace. KWin can otherwise reuse a live script number after removing a lower-numbered script. On this laptop, loading the swipe plugin first gave it slot 0 and the listener slot 1.
 

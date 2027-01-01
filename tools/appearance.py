@@ -17,6 +17,9 @@ CONFIG=Path(os.environ.get('XDG_CONFIG_HOME') or HOME/'.config')
 DATA=Path(os.environ.get('XDG_DATA_HOME') or HOME/'.local/share')
 STATE=Path(os.environ.get('XDG_STATE_HOME') or HOME/'.local/state')/'yrn-appearance'
 BACKUP=STATE/'initial.json'
+SWITCHER='kwin/tabbox/yrn-glass-home/contents/ui/main.qml'
+# Only upgrade an existing switcher with the QML tested for this release.
+SWITCHER_DIGEST='e0d13ab1f817d4ed71fec21ef20eaf1564cd138dfaabbcb71540107b551c1537'
 KEYS={
     'kwinrc/org.kde.kdecoration2/library':'org.kde.kwin.aurorae',
     'kwinrc/org.kde.kdecoration2/theme':'org.yrn.signature.glass',
@@ -68,7 +71,7 @@ def files():
     result={}
     roots=[(ROOT/'native',Path('.')),(DESKTOP/'konsole',Path('konsole'))]
     for base,rel in roots:
-        if not base.is_dir():raise RuntimeError('Missing source '+str(base))
+        if base.is_symlink() or not base.is_dir():raise RuntimeError('Missing or linked source '+str(base))
         for src in sorted(base.rglob('*')):
             if src.is_symlink():raise RuntimeError('Unexpected link '+str(src))
             if src.is_file():
@@ -99,6 +102,126 @@ def check_files(backup,require=True):
         if not require and not path.exists():continue
         if not path.is_file() or digest(path.read_bytes())!=signature:
             raise RuntimeError('Missing or edited appearance asset '+name)
+
+
+def check_path(path):
+    if (not path.is_absolute() or '..' in path.parts or
+            any(p.is_symlink() for p in (path,*path.parents)) or
+            (path.exists() and (not path.is_file() or path.stat().st_nlink!=1))):
+        raise RuntimeError('Refusing linked or invalid file '+str(path))
+
+
+def save_file(path,data,mode):
+    with path.open('xb') as f:
+        f.write(data)
+        f.flush()
+        os.fchmod(f.fileno(),mode)
+        os.fsync(f.fileno())
+
+
+def sync_directory(path):
+    fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+
+
+def check_copy(path,data,mode,expected=None):
+    check_path(path)
+    if not path.is_file():raise RuntimeError('Missing during update '+str(path))
+    info=path.lstat()
+    if (info.st_uid!=os.getuid() or info.st_mode & 0o7777!=mode
+            or (expected is not None and not os.path.samestat(expected,info))
+            or path.read_bytes()!=data):
+        raise RuntimeError('Changed during update '+str(path))
+
+
+def update_switcher():
+    """Refresh only managed Alt+Tab QML, without touching a running KDE session."""
+    from managed_update import replace_checked
+    check_path(BACKUP)
+    if not BACKUP.is_file():raise RuntimeError('No managed appearance installation.')
+    original=BACKUP.read_bytes()
+    try:record=json.loads(original)
+    except ValueError as exc:raise RuntimeError('Invalid managed appearance record.') from exc
+    assets=files()
+    if (not isinstance(record,dict) or not isinstance(record.get('values'),dict) or
+            record['values'].keys()!=TARGET.keys() or
+            not all(isinstance(v,str) for v in record['values'].values()) or
+            not isinstance(record.get('assets'),dict) or record['assets'].keys()!=assets.keys() or
+            not assets.get(SWITCHER,b'').strip()):
+        raise RuntimeError('Incomplete managed appearance or switcher source.')
+    signatures={name:digest(data) for name,data in assets.items()}
+    if signatures[SWITCHER]!=SWITCHER_DIGEST:
+        raise RuntimeError('Switcher source does not match this release.')
+    if any(record['assets'][n]!=sig for n,sig in signatures.items() if n!=SWITCHER):
+        raise RuntimeError('Other appearance assets differ from this release.')
+    check_files(record)
+    path=path_for(SWITCHER)
+    check_path(path)
+    if record['assets'][SWITCHER]==signatures[SWITCHER]:
+        print('The managed switcher is already current.')
+        return
+    previous=path.read_bytes()
+    if digest(previous)!=record['assets'][SWITCHER]:raise RuntimeError('Switcher changed during update.')
+    updated={**record,'assets':signatures}
+    metadata=json.dumps(updated,indent=2).encode()
+    # Each replacement and its rollback copy must be on the destination filesystem.
+    with tempfile.TemporaryDirectory(dir=path.parent) as ui, tempfile.TemporaryDirectory(dir=STATE) as state:
+        changes=[(path,previous,assets[SWITCHER],Path(ui)),(BACKUP,original,metadata,Path(state))]
+        installed={dest:dest.lstat() for dest,_,_,_ in changes}
+        prepared={}
+        # Publish a complete backup pair before replacing either installed file.
+        pending=Path(state)/'backup'
+        pending.mkdir(mode=0o700)
+        for dest,before,after,stage in changes:
+            mode=installed[dest].st_mode & 0o777
+            save_file(pending/dest.name,before,0o400)
+            save_file(stage/'old',before,mode)
+            save_file(stage/'new',after,mode)
+            prepared[dest]=(stage/'new').lstat()
+        sync_directory(pending)
+        snapshot=pending.rename(STATE/(time.strftime('before-switcher-%Y%m%d-%H%M%S-')+Path(state).name))
+        sync_directory(STATE)
+        print('Switcher backup',snapshot,flush=True)
+        check_files(record)
+        def check_snapshot():
+            if (snapshot.is_symlink() or not snapshot.is_dir() or snapshot.stat().st_uid!=os.getuid()
+                    or snapshot.stat().st_mode & 0o7777!=0o700):
+                raise RuntimeError('Invalid switcher backup directory '+str(snapshot))
+            for dest,before,_,_ in changes:
+                check_copy(snapshot/dest.name,before,0o400)
+        try:
+            for dest,before,after,stage in changes:
+                check_snapshot()
+                mode=installed[dest].st_mode & 0o777
+                check_copy(stage/'old',before,mode)
+                check_copy(stage/'new',after,mode,prepared[dest])
+                check_copy(dest,before,mode,installed[dest])
+                replace_checked(stage/'new',dest,before,after,installed[dest])
+                sync_directory(dest.parent)
+            check_files(updated)
+            check_snapshot()
+            for dest,_,after,_ in changes:
+                check_copy(dest,after,installed[dest].st_mode & 0o777,prepared[dest])
+        except BaseException as error:
+            # An interruption can land just after publication. Only undo our own
+            # replacements, and still attempt the other file after a conflict.
+            failures=[]
+            for dest,before,after,stage in reversed(changes):
+                if (stage/'new').exists():continue
+                try:
+                    mode=installed[dest].st_mode & 0o777
+                    check_copy(stage/'old',before,mode)
+                    check_copy(dest,after,mode,prepared[dest])
+                    replace_checked(stage/'old',dest,after,before,prepared[dest])
+                    sync_directory(dest.parent)
+                except BaseException as exc:
+                    failures.append(str(dest)+' ('+str(exc)+')')
+            if failures:
+                raise RuntimeError('Incomplete switcher rollback. Check '+', '.join(failures)
+                                   +'. Backup directory '+str(snapshot)) from error
+            raise
+    print('Updated the Glass switcher for the next sign-in.')
 
 
 def restore():
@@ -177,13 +300,16 @@ def apply():
 
 if __name__=='__main__':
     if os.geteuid()==0:raise SystemExit('Run from an ordinary KDE session.')
-    if len(sys.argv)!=2 or sys.argv[1] not in ('status','apply','restore','verify'):
-        raise SystemExit('Use status, apply, restore or verify.')
+    actions={'apply':apply,'restore':restore,'verify':verify,'update-switcher':update_switcher}
+    if len(sys.argv)!=2 or sys.argv[1] not in ('status',*actions):
+        raise SystemExit('Use status, apply, restore, verify or update-switcher.')
     if sys.argv[1]=='status':
         print(json.dumps(report(),indent=2));sys.exit()
     os.umask(0o077)
-    if STATE.is_symlink() or BACKUP.is_symlink():raise SystemExit('Linked backup directory or file.')
+    check_path(BACKUP)
+    check_path(STATE/'lock')
+    if sys.argv[1]=='update-switcher' and not BACKUP.is_file():raise SystemExit('No managed appearance installation.')
     STATE.mkdir(parents=True,exist_ok=True,mode=0o700)
     with (STATE/'lock').open('a+') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        {'apply':apply,'restore':restore,'verify':verify}[sys.argv[1]]()
+        actions[sys.argv[1]]()

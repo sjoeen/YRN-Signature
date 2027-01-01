@@ -19,10 +19,10 @@ run_isolated_test() {
         QT_QPA_PLATFORM=offscreen DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent \
         DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent "$@"
 }
-for name in system links tabs freehand desktop launcher minimize layout_sessions session_drafts startup deploy brightness_startup lockscreen today focus ui alerts alerts_embed groups keyboard metrics canvas swipe home appearance; do
+for name in system links tabs freehand desktop launcher minimize layout_sessions session_drafts startup deploy brightness_startup lockscreen today focus ui alerts alerts_embed groups keyboard metrics canvas swipe swipe_update managed_update home appearance spotify_links login login_theme search_suggest browser_suggestions brave linked_fullscreen brave_tile brave_rail brave_geometry; do
     printf '\nRunning %s\n' "$name"
     args=(--test)
-    case "$name" in system|links|tabs|deploy|brightness_startup|lockscreen|swipe|home|appearance) args=();; esac
+    case "$name" in system|links|tabs|deploy|brightness_startup|lockscreen|swipe|swipe_update|managed_update|home|appearance|spotify_links|login|login_theme|brave|linked_fullscreen) args=();; esac
     run_isolated_test "$temp/work/home" /usr/bin/python3 -B "tests/test_$name.py" "${args[@]}"
 done
 for script in terminal/run center/ui performance/bloom light/ui settings/run; do

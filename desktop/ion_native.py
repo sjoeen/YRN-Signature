@@ -72,6 +72,11 @@ def watch_requests(app,surface,state,open_controls):
         if not (open_controls or pending or requested):return
         if pending:controls.unlink(missing_ok=True)
         if requested:reveal.unlink(missing_ok=True)
+        # Consume a launch during a lock without changing the desktop that
+        # will appear on unlock. KWin also checks again before taking focus.
+        if surface.links.live and surface.links._screen_locked():
+            open_controls=False
+            return
         # show() alone leaves an ordinary window minimized. Preserve its
         # previous maximized/fullscreen state and leave layer surfaces alone.
         restored=not hasattr(surface,'_layer') and surface.isMinimized()

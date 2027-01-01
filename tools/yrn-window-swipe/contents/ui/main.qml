@@ -287,12 +287,17 @@ Item {
     }
 
     function eligible(w) {
-        if (!w || w.deleted || w.specialWindow || w.popupWindow ||
+        if (!w || w.deleted || w.lockScreen || w.specialWindow || w.popupWindow ||
             w.skipSwitcher || (w.skipTaskbar && w.objectName !== "yrn-signature-home") || !w.wantsInput ||
             !(w.normalWindow || w.dialog)) return false
         if (!w.onAllDesktops && w.desktops.indexOf(Workspace.currentDesktop) === -1)
             return false
         return !w.activities.length || w.activities.indexOf(Workspace.currentActivity) !== -1
+    }
+
+    function screenLocked() {
+        return Workspace.activeWindow?.lockScreen || Workspace.stackingOrder.some(w =>
+            w.lockScreen && !w.deleted && !w.hidden && !w.minimized)
     }
 
     function step(direction, previewOnly) {
@@ -301,7 +306,7 @@ Item {
         if (Workspace.desktops.length !== 1 || Workspace.isEffectActive("overview"))
             return dismiss()
         const active = Workspace.activeWindow
-        if (active && active.lockScreen) return dismiss()
+        if (screenLocked()) return dismiss()
         const current = active ? String(active.internalId) : ""
         const order = []
         const live = new Map()
@@ -339,7 +344,14 @@ Item {
         if (target !== active) {
             previous = cycleIds[i]
             reset.restart()
-            if (target.minimized) target.minimized = false
+            if (target.minimized) {
+                target.minimized = false
+                // Some KWin builds do not expose lockScreen on every window.
+                // Respect any focus handoff during the synchronous restore.
+                const currentFocus = Workspace.activeWindow
+                if ((currentFocus !== active && currentFocus !== target) ||
+                    screenLocked() || !eligible(target) || target.minimized) return dismiss()
+            }
             Workspace.activeWindow = target
         }
         if (homeId && cycleIds[i] === homeId && Workspace.activeWindow === target)

@@ -18,6 +18,7 @@ from PyQt6 import sip
 from common import Api
 import browser_tabs
 import ion_native
+import window_links
 from ion_native import watch_requests
 
 QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
@@ -67,7 +68,7 @@ class Startup(TestCase):
             # first event loop iteration, before the directory watcher exists.
             if fresh:send_both()
             owner=QObject()
-            surface=Mock()
+            surface=Mock(links=Mock(live=False))
             try:
                 watch_requests(owner,surface,state,controls)
                 app.processEvents()
@@ -88,7 +89,7 @@ class Startup(TestCase):
     def test_requests_at_startup_and_after(self):
         owner=QObject()
         self.addCleanup(sip.delete,owner)
-        surface=Mock()
+        surface=Mock(links=Mock(live=False))
         (self.home/'controls').touch()
         (self.home/'reveal').touch()
         watch_requests(owner,surface,self.home,True)
@@ -117,7 +118,7 @@ class Startup(TestCase):
             with self.subTest(request=request,prior=prior):
                 surface=QWidget()
                 self.addCleanup(sip.delete,surface)
-                surface.links=Mock()
+                surface.links=Mock(live=False)
                 surface.arrange=Mock()
                 surface.center=Mock()
                 surface.setWindowState(prior)
@@ -141,10 +142,47 @@ class Startup(TestCase):
                     surface.links.reveal_home.assert_called_once_with()
                     surface.center.open_page.assert_not_called()
 
+    def test_locked_launch_does_not_change_widgets_or_restore_a_window(self):
+        for layer in (False,True):
+            for request in ('controls','reveal'):
+                with self.subTest(layer=layer,request=request):
+                    surface=QWidget()
+                    self.addCleanup(sip.delete,surface)
+                    surface.arrange=Mock()
+                    surface.center=Mock()
+                    surface.toast=Mock()
+                    surface.clean=True
+                    surface.show()
+                    if layer:surface._layer=object()
+                    else:surface.showMinimized()
+                    app.processEvents()
+                    with patch.object(window_links.backend,'DEV',True):
+                        links=surface.links=window_links.WindowLinks(surface)
+                    links.live=links._registered=links._watching=links._home_ready=True
+                    links._bus=Mock()
+                    links._bus.call.return_value.arguments.return_value=[True]
+                    state=self.home/(request+str(layer))
+                    state.mkdir()
+                    (state/request).touch()
+                    with patch.object(window_links,'_script') as script:
+                        watch_requests(surface,surface,state,False)
+                        app.processEvents()
+                        self.assertFalse((state/request).exists())
+                        links._bus.call.return_value.arguments.return_value=[False]
+                        (state/'state.json').touch()
+                        app.processEvents()
+                        script.assert_not_called()
+                    self.assertEqual(surface.isMinimized(),not layer)
+                    self.assertTrue(surface.clean)
+                    surface.arrange.assert_not_called()
+                    surface.center.open_page.assert_not_called()
+                    surface.center.toggle.assert_not_called()
+                    surface.toast.assert_not_called()
+
     def test_controls_leave_independent_layer_alone(self):
         owner=QObject()
         self.addCleanup(sip.delete,owner)
-        surface=Mock(_layer=object())
+        surface=Mock(_layer=object(),links=Mock(live=False))
         (self.home/'controls').touch()
         watch_requests(owner,surface,self.home,False)
         app.processEvents()
@@ -156,7 +194,7 @@ class Startup(TestCase):
     def test_watch_unavailable(self):
         owner=QObject()
         self.addCleanup(sip.delete,owner)
-        surface=Mock()
+        surface=Mock(links=Mock(live=False))
         with patch.object(QFileSystemWatcher,'addPath',return_value=False):
             watch_requests(owner,surface,self.home,False)
         app.processEvents()
@@ -259,6 +297,7 @@ class Startup(TestCase):
         self.addCleanup(sip.delete,tile)
         with patch.object(browser_tabs,'engine_available',return_value=True):
             tabs=browser_tabs.Tabs(Api(self.home))
+        tabs.api.data['Browser']={'videoFullscreen':'Fill display'}
         tabs.setParent(tile)
         tile.show()
         with patch.object(browser_tabs,'load_engine',return_value=(Mock(),View)), \
