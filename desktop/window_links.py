@@ -599,7 +599,7 @@ class WindowLinks(QObject):
         self._watching=False
         self._home_ready=False
         self._launch_wait=QTimer(self,singleShot=True,interval=5000)
-        self._pending=False
+        self._pending=None
         self._walk=QTimer(self,singleShot=True,interval=25)
         self._walk_action=None
         self._waiting_release=False
@@ -611,6 +611,9 @@ class WindowLinks(QObject):
         self._settle.timeout.connect(self._follow)
         self._health=QTimer(self)
         self._health.timeout.connect(self.refresh)
+        # A previous KWin owner's deadline must never unload its replacement.
+        self._listener_wait=QTimer(self,singleShot=True,interval=1500)
+        self._listener_wait.timeout.connect(self._check_listener)
         if self.live:
             self._bus=QDBusConnection.sessionBus()
             self._receiver=_Receiver(self)
@@ -736,6 +739,8 @@ if (home && !homeLocked()) {
         self.live=False
         self._clear_walk()
         self._launch_wait.stop()
+        self._listener_wait.stop()
+        self._pending=None
         self._health.stop();self._settle.stop();self._events.stop()
         if self._registered:self._bus.unregisterObject(self._path)
         if self._watching:
@@ -750,35 +755,47 @@ if (home && !homeLocked()) {
                 if self._watching:return
                 script=_OBSERVE.replace('ION_BUS',json.dumps(self._bus.baseService()))
                 script=script.replace('ION_PATH',json.dumps(self._path)).replace('ION_PID',str(os.getpid()))
+                self._home_ready=False  # Ignore any late reply from the previous observer.
                 _script(script,_PLUGIN,True)
                 self._watching=True
+                self._pending=None
                 self._home_available(self._home_ready)
                 self._health.stop()
-                QTimer.singleShot(1500,self._check_listener)
+                self._listener_wait.start()
                 return
             except Exception:
                 self._watching=False
+        self._poll_windows()
+
+    def _poll_windows(self):
         self._health.start(3500)
-        if self._pending:return
-        self._pending=True
+        if self._pending is not None:return
+        token=self._pending=object()
         def fallback(data,error):
-            self._pending=False
+            # A late poll must never replace a new owner's list or clear its request.
+            if self._pending is not token:return
+            self._pending=None
             if not self.live or self._watching or error:return
             self._set([dict(id=k,title=t,icon=i,app=i or t,desktop='',active=False,
                             minimized=False,wmclass=i,normal=False) for k,t,_,i in data[0] if _ID.fullmatch(k)])
         self.host.api.rpc('systemStatus',{'page':'windows'},fallback)
 
     def _check_listener(self):
+        # A status may still be waiting in the 50 ms event batch.
+        self.flush_status()
         if self.live and self._watching and not self._latest:
             try:_script(None,_PLUGIN)
             except Exception:pass
             self._watching=False
-            self._registered=False
-            self._bus.unregisterObject(self._path)
-            self.refresh()
+            self._home_ready=False
+            # Keep the receiver for a replacement owner or the next health poll.
+            self._poll_windows()
 
     def _owner(self,name,old,new):
         if name==_SERVICE:
+            self._listener_wait.stop()
+            self._events.stop()
+            self._pending=None
             self._clear_walk()
             if old:self._launch_wait.stop()
             self._home_ready=False
@@ -788,7 +805,7 @@ if (home && !homeLocked()) {
             if new:QTimer.singleShot(750,self.refresh)
 
     def _receive(self,text):
-        if not self.live or len(text)>4_000_000:return
+        if not self.live or (self._registered and not self._watching) or len(text)>4_000_000:return
         # A second candidate can appear and disappear inside one batch. Keep
         # each observation while a launch is waiting for an unambiguous match.
         # Also keep the minimization that acknowledges a park. A quick native
@@ -814,6 +831,7 @@ if (home && !homeLocked()) {
         except (ValueError,TypeError,RecursionError,RuntimeError):
             self._latest=""
             return
+        self._listener_wait.stop()
         # A surface can join the taskbar or acquire its app ID after mapping.
         # Count it as pre-existing even before the sidebar can display it.
         self._unlisted=unlisted

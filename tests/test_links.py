@@ -52,6 +52,129 @@ class Links(TestCase):
         self.script.assert_not_called()
         self.host.api.rpc.assert_not_called()
 
+    def observer(self):
+        links=self.links
+        links.live=links._registered=True
+        links._bus=Mock()
+        links._bus.baseService.return_value=':1.12'
+        links._bus.call.return_value.arguments.return_value=[False]
+        links.refresh()
+        self.assertTrue(links._watching)
+        return links
+
+    def test_replacement_listener_gets_a_fresh_deadline(self):
+        # KWin changes owner 640 ms after startup. Its 750 ms reconnect then
+        # precedes the original 1500 ms check, but the new status arrives later.
+        with patch.object(wl.QTimer,'singleShot') as posted:
+            links=self.observer()
+            links._receive('[]')
+            links.flush_status()
+            links._owner(wl._SERVICE,':1.1',':1.2')
+            links._home_available(True)  # Late reply before the replacement starts.
+            self.assertTrue(links.reveal_home())
+            for event in sorted(posted.call_args_list,key=lambda call:call.args[0]):
+                event.args[1]()
+        self.assertTrue(links._registered and links._watching)
+        self.assertTrue(links._listener_wait.isActive())
+        self.assertTrue(links._launch_wait.isActive())
+        self.assertEqual(self.script.call_count,2)
+        links._receive('[]')
+        links._home_available(True)
+        self.assertEqual(links.snapshot_ids(),set())
+        self.assertEqual(self.script.call_count,3)
+        self.assertTrue(self.script.call_args.args[1].startswith('ion-home-'))
+        links._bus.unregisterObject.assert_not_called()
+        self.host.api.rpc.assert_not_called()
+
+    def test_listener_timeout_polls_until_owner_replacement(self):
+        links=self.observer()
+        links._listener_wait.start(1)
+        QTest.qWait(60)
+        self.assertFalse(links._watching)
+        self.assertTrue(links._registered and links._health.isActive())
+        self.script.assert_called_with(None,wl._PLUGIN)
+        self.host.api.rpc.assert_called_once()
+        old_poll=self.host.api.rpc.call_args.args[2]
+        links._receive('[]')  # A late reply from the unloaded script.
+        self.assertFalse(links._events.isActive())
+        with patch.object(wl.QTimer,'singleShot') as posted:
+            links._owner(wl._SERVICE,':1.1',':1.2')
+            old_poll(([],[]),'')  # The replacement has not installed its observer yet.
+            self.assertEqual(links.windows,self.apps)
+            posted.call_args.args[1]()
+        self.assertTrue(links._watching and links._listener_wait.isActive())
+        self.assertFalse(links._health.isActive())
+        links._receive('[]')
+        self.assertEqual(links.snapshot_ids(),set())
+        links._bus.unregisterObject.assert_not_called()
+
+    def test_old_poll_cannot_replace_or_clear_new_owners_poll(self):
+        links=self.links
+        links.live=True  # Registration failed, so both owners use polling.
+        links.refresh()
+        rpc=self.host.api.rpc
+        old_poll=rpc.call_args.args[2]
+        with patch.object(wl.QTimer,'singleShot') as posted:
+            links._owner(wl._SERVICE,':1.1',':1.2')
+            posted.call_args.args[1]()
+        self.assertEqual(rpc.call_count,2)
+        new_poll=rpc.call_args.args[2]
+        old_poll(([],[]),'')
+        self.assertEqual(links.windows,self.apps)
+        links.refresh()
+        self.assertEqual(rpc.call_count,2)
+        new_poll(([(ONE,'New window','','demo')],[]),'')
+        self.assertEqual([w['title'] for w in links.windows],['New window'])
+
+    def test_listener_deadline_validates_pending_status(self):
+        links=self.observer()
+        links._receive('invalid')
+        links._listener_wait.start(1)
+        QTest.qWait(60)
+        self.assertFalse(links._watching)
+        self.script.assert_called_with(None,wl._PLUGIN)
+        self.host.api.rpc.assert_called_once()
+        links._health.timeout.emit()
+        self.assertTrue(links._watching and links._listener_wait.isActive())
+        links._receive('[]')
+        links._listener_wait.start(1)
+        QTest.qWait(60)
+        self.assertTrue(links._watching)
+        self.assertEqual(links.snapshot_ids(),set())
+        self.host.api.rpc.assert_called_once()
+
+    def test_registration_failure_stays_in_fallback(self):
+        links=self.links
+        links.live=True
+        links._bus=Mock()
+        with patch.object(wl.QTimer,'singleShot') as posted:
+            links._owner(wl._SERVICE,':1.1',':1.2')
+            posted.call_args.args[1]()
+        self.host.api.rpc.assert_called_once()
+        self.assertTrue(links._health.isActive())
+        links.shutdown()
+        links._bus.registerObject.assert_not_called()
+        links._bus.unregisterObject.assert_not_called()
+        self.script.assert_not_called()
+
+    def test_listener_wait_ends_on_status_owner_change_or_shutdown(self):
+        links=self.observer()
+        self.assertTrue(links._listener_wait.isActive())
+        links._receive('[]')
+        links.flush_status()
+        self.assertFalse(links._listener_wait.isActive())
+        links._owner(wl._SERVICE,':1.1','')
+        links.refresh()
+        links._receive('invalid')
+        links._owner(wl._SERVICE,':1.2','')
+        self.assertFalse(links._listener_wait.isActive() or links._events.isActive())
+        links.refresh()
+        self.assertTrue(links._listener_wait.isActive())
+        links.shutdown()
+        self.assertFalse(links._listener_wait.isActive())
+        links._bus.unregisterObject.assert_called_once_with(links._path)
+        self.host.api.rpc.assert_not_called()
+
     def test_records(self):
         self.assertEqual(self.links.for_app('Browser'),self.apps[:1])
         self.assertEqual(self.links.for_app('Terminal'),self.apps[1:])
