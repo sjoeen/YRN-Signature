@@ -17,7 +17,7 @@ DEFAULT_SITES = [['GitHub','github.com'],['Claude','claude.ai'],['YouTube','www.
 ENGINES = {'Brave':'https://search.brave.com/search?q=', 'Google':'https://www.google.com/search?q=',
            'DuckDuckGo':'https://duckduckgo.com/?q='}
 BROWSERS = ('System default','Firefox','Chrome','Brave','Chromium','Vivaldi','Zen','Edge','Opera','LibreWolf')
-_URI = re.compile(r'https?//|[a-z][a-z0-9+.-]*\s*(?:[:;]//|:[/\\?#])|'
+_URI = re.compile(r'https?//|[a-z][a-z0-9+.-]*\s*(?:[:;]\s*//|:[/\\?#])|'
                   r'(?:https?|file|ftps?|sftp|ssh|mailto|tel|sms|geo|javascript|data|blob|'
                   r'about|brave|chrome|view-source|urn|magnet|spotify):', re.I)
 NOTE_COLORS = ['#d7c2ff','#c6ccfa','#edd0eb','#bcb1ea','#d9d3ed']
@@ -568,10 +568,12 @@ class Browser(QWidget):
         suffix=text[len(authority):]
         # Keep search operators ahead of ambiguous forms like host:port and
         # scheme:/path. A topic followed by plain words can also be a search.
+        # Ignore apostrophes within words only when recognizing a topic.
+        topic=re.sub(r"(?<=\w)['’](?=\w)",'',text)
         search=(re.match(r'(?:site|before|after|filetype|(?:all)?in(?:url|title|text)):',text,re.I) or
                 re.fullmatch(r'https?:\s+[1-5]\d\d',text,re.I) or
                 re.fullmatch(r'(?:https?|javascript|data|spotify|chrome|brave):\s+'
-                             r'(?:[^\W\d_][\w?!-]*|\w[\w.()-]*\s+[\w.() ?!-]+)',text,re.I))
+                             r'(?:[^\W\d_][\w?!-]*|\w[\w.()-]*\s+[\w.() ?!-]+)',topic,re.I))
         if (text.startswith(('/', '\\', './', '../', '~/')) or
                 (not search and re.match(r'[^:\s@]+:(?:[^\s@][^@]*)?@',authority))):
             url=text

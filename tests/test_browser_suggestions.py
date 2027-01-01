@@ -114,7 +114,10 @@ class BrowserSuggestions(TestCase):
     def edit(self, field, text):
         field.setFocus()
         field.selectAll()
-        QTest.keyClicks(field, text)
+        if text.isascii():
+            QTest.keyClicks(field, text)
+        else:
+            field.insert(text)  # QTest.keyClicks only accepts ASCII.
         app.processEvents()
         self.assertTrue(field.hasFocus())
         self.assertEqual(field.text(), text)
@@ -314,6 +317,7 @@ class BrowserSuggestions(TestCase):
                               'user:pass word@example.com', 'foo.\texample.org?token=1234',
                               'www.example.org: 443/private', '192.168.0.5 :8080/secret',
                               'http ://host.example.org/private', 'foo.com\\path\\secret',
+                              'https : //user:pass@host.example.org/payroll', 'custom+app:  //private/item',
                               '[2001:db8::1/private', '2001:db8::1/private', '::1/private',
                               'intranet:8080x/secret', 'slack:open?team=ABC', 'otpauth:totp/secret?key=demo',
                               'custom+app:private/abc', 'custom+app:open?key=demo',
@@ -371,6 +375,7 @@ class BrowserSuggestions(TestCase):
             app.processEvents()
             for text in ('file:///home/me/private', 'ftP://user:demo@files.example.org/secret',
                          'mailto:user@example.org', 'javascript:alert(1)', 'brave://settings',
+                         "javascript: alert('private message')",
                          'sms:+15551234', 'geo:37,-122', 'tel: 12345', 'file: private notes',
                          'custom+app://private/document', 'custom+app:?account=private',
                          'file:/home/me/notes', '/home/me/Private Notes', '~/private',
@@ -419,6 +424,8 @@ class BrowserSuggestions(TestCase):
             ('HTTP: 404', ENGINES['Google'] + 'HTTP%3A%20404'),
             ('Chrome: change default search engine', ENGINES['Google'] + 'Chrome%3A%20change%20default%20search%20engine'),
             ('Brave: how to pin tabs', ENGINES['Google'] + 'Brave%3A%20how%20to%20pin%20tabs'),
+            ("Brave: why isn't it working?", ENGINES['Google'] + 'Brave%3A%20why%20isn%27t%20it%20working%3F'),
+            ('Chrome: what\u2019s new?', ENGINES['Google'] + 'Chrome%3A%20what%E2%80%99s%20new%3F'),
             ('node.js / npm', ENGINES['Google'] + 'node.js%20%2F%20npm'),
             ('weather? city=Oslo', ENGINES['Google'] + 'weather%3F%20city%3DOslo'),
             ('JavaScript: call map()?', ENGINES['Google'] + 'JavaScript%3A%20call%20map%28%29%3F'),
