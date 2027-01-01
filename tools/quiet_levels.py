@@ -33,7 +33,7 @@ STEPS = (
     ('Increase Screen Brightness Small', 'UpSmall', 'Shift+Monitor Brightness Up'),
     ('Decrease Screen Brightness Small', 'DownSmall', 'Shift+Monitor Brightness Down'),
 )
-BODY = """[Desktop Entry]
+HEADER = """[Desktop Entry]
 Type=Application
 Name=Display brightness
 Icon=display-brightness
@@ -43,13 +43,29 @@ Exec=/usr/bin/systemsettings kcm_kscreen
 OnlyShowIn=KDE;
 Actions=Up;Down;UpSmall;DownSmall;
 """
-for step, (name, target, key) in enumerate(STEPS):
-    BODY += f"""
+
+
+def launcher(wait):
+    body = HEADER
+    for step, (name, target, key) in enumerate(STEPS):
+        command = (f'/usr/bin/gdbus call --session --dest {SERVICE} --object-path {OBJECT} '
+                   f'--method {SERVICE}.AdjustBrightnessStep {step} 1')
+        if wait:
+            # Plasma can deliver shortcuts before PowerDevil owns this name.
+            # Wait only at the start. Retrying a sent call could step twice.
+            # All shell arguments here are fixed constants, never user input.
+            command = f'/bin/sh -c "/usr/bin/gdbus wait --session --timeout=2 {SERVICE} && exec {command}"'
+        body += f"""
 [Desktop Action {target}]
 Name={name}
-Exec=/usr/bin/gdbus call --session --dest {SERVICE} --object-path {OBJECT} --method {SERVICE}.AdjustBrightnessStep {step} 1
+Exec={command}
 X-KDE-Shortcuts={key}
 """
+    return body
+
+
+LEGACY_BODY = launcher(False)
+BODY = launcher(True)
 
 
 def get_api():
@@ -145,7 +161,7 @@ def guard():
         raise RuntimeError('Check configuration, application and backup paths.')
     if not ENTRY.parent.is_dir():
         raise RuntimeError('Missing KDE applications directory.')
-    if ENTRY.exists() and (not ENTRY.is_file() or ENTRY.read_bytes() != BODY.encode()):
+    if ENTRY.exists() and (not ENTRY.is_file() or ENTRY.read_bytes() not in (BODY.encode(), LEGACY_BODY.encode())):
         raise RuntimeError('An unrelated or edited launcher occupies the target location.')
 
 
@@ -188,6 +204,51 @@ def restore(api):
     BACKUP.unlink()
 
 
+def validate_launcher():
+    with tempfile.NamedTemporaryFile(mode='w', dir=STATE, suffix='.desktop') as draft:
+        draft.write(BODY)
+        draft.flush()
+        subprocess.run(['/usr/bin/desktop-file-validate', draft.name], check=True, timeout=5)
+
+
+def replace_launcher(expected, replacement):
+    with tempfile.TemporaryDirectory(dir=ENTRY.parent) as temp:
+        draft = Path(temp)/'launcher'
+        with draft.open('xb') as f:
+            f.write(replacement.encode())
+            f.flush()
+            os.fsync(f.fileno())
+        guard()
+        if ENTRY.read_bytes() != expected.encode():
+            raise RuntimeError('Brightness launcher changed during update. Leaving it alone.')
+        draft.replace(ENTRY)
+
+
+def upgrade(api):
+    """Change only the four managed action commands, leaving the original restore data intact."""
+    if keys(api, APP, '_launch'):
+        raise RuntimeError('The display launcher was customized.')
+    validate_launcher()
+    previous = STATE/'before-wait.desktop'
+    if previous.exists() or previous.is_symlink():
+        if previous.is_symlink() or not previous.is_file() or previous.read_bytes() != LEGACY_BODY.encode():
+            raise RuntimeError('Unexpected brightness launcher backup. Leaving it alone.')
+    else:
+        with tempfile.NamedTemporaryFile(dir=STATE) as draft:
+            draft.write(LEGACY_BODY.encode())
+            draft.flush()
+            os.fsync(draft.fileno())
+            os.link(draft.name, previous)
+    replace_launcher(LEGACY_BODY, BODY)
+    try:
+        refresh()
+        wait_for(api, True)
+    except BaseException:
+        replace_launcher(BODY, LEGACY_BODY)
+        refresh()
+        raise
+
+
 def apply(api):
     guard()
     verify_service()
@@ -195,14 +256,13 @@ def apply(api):
     if BACKUP.exists():
         read_backup()
         if ENTRY.exists() and matches(api, True) and saved(True) and audio == 'false':
+            if ENTRY.read_bytes() == LEGACY_BODY.encode():
+                upgrade(api)
             return
         raise RuntimeError('Existing backup detected. Run restore first.')
     if ENTRY.exists() or api.allActionsForComponent([APP,'','','']) or not matches(api, False):
         raise RuntimeError('Only standard brightness shortcuts are supported. No changes made.')
-    with tempfile.NamedTemporaryFile(mode='w', dir=STATE, suffix='.desktop') as draft:
-        draft.write(BODY)
-        draft.flush()
-        subprocess.run(['/usr/bin/desktop-file-validate', draft.name], check=True, timeout=5)
+    validate_launcher()
     with tempfile.NamedTemporaryFile(mode='w', dir=STATE) as draft:
         json.dump({'steps': STEPS, 'volume': audio}, draft)
         draft.flush()

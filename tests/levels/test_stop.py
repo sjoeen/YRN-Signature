@@ -9,7 +9,10 @@ with tempfile.TemporaryDirectory() as root:
  sys.argv[1:]=['--test']
  from common import Api
  from desktop import Desktop
- from ion_native import handle_stop,QApplication,QTimer,sip
+ from ion_native import handle_stop
+ from PyQt6 import sip
+ from PyQt6.QtCore import QTimer
+ from PyQt6.QtWidgets import QApplication
  app=QApplication(['Workspace'])
  app.setQuitOnLastWindowClosed(False)
  api=Api(Path(root));api.rpc=lambda *a:None

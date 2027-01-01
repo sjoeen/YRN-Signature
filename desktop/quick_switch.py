@@ -221,12 +221,11 @@ class LayoutFeedback(QFrame):
         self.message.setWordWrap(False)
         self.message.ensurePolished()
         self.message.setToolTip(escape(message))
-        self.message.setText(self.message.fontMetrics().elidedText(message,Qt.TextElideMode.ElideMiddle,max(76,min(380,host.width()-160))))
+        self.full_message=message
         self.undo=simple('Undo',lambda:(self.dismiss(),undo()))
         self.undo.setAccessibleName('Undo layout')
         for w in (check,self.message,self.undo):content.addWidget(w)
-        self.adjustSize()
-        self.move((host.width()-self.width())//2,host.height()-self.height()-28)
+        self.place()
         self.timer=QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.dismiss)
@@ -235,6 +234,14 @@ class LayoutFeedback(QFrame):
         self.show()
         self.raise_()
         if host.motion:animate(self,b'pos',self.pos()+QPoint(0,12),self.pos(),140)
+
+    def place(self):
+        animation=getattr(self,'_fadeAnim',None)
+        if animation:animation.stop()
+        width=max(0,min(380,self.host.width()-160))
+        self.message.setText(self.message.fontMetrics().elidedText(self.full_message,Qt.TextElideMode.ElideMiddle,width))
+        self.adjustSize()
+        self.move((self.host.width()-self.width())//2,max(0,self.host.height()-self.height()-28))
 
     def changed(self,key):
         if key in ('board','free','bounds','splits') and self.isVisible():self.dismiss()

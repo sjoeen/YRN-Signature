@@ -268,6 +268,13 @@ class Native(TestCase):
             entry.launch.assert_called_once_with([],None)
             info.new.assert_called_with('visible.desktop')
 
+    def test_launcher_removed_after_search(self):
+        with patch.object(Gio,'DesktopAppInfo') as info:
+            info.new.side_effect=TypeError('constructor returned NULL')
+            with self.assertRaisesRegex(ValueError,'App is no longer available'):
+                s.act('launch','removed.desktop')
+            info.new.return_value.launch.assert_not_called()
+
 
 
 class Confirmations(TestCase):

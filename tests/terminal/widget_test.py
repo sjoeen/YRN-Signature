@@ -13,7 +13,7 @@ sys.path.insert(0, str(root))
 from common import Api, STYLE
 from desktop import Tile
 from terminal_native import backend
-from PyQt6.QtWidgets import QApplication, QWidget, QDialog, QPushButton, QLineEdit, QPlainTextEdit
+from PyQt6.QtWidgets import QApplication, QWidget, QDialog, QPushButton, QLineEdit, QPlainTextEdit, QToolButton
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 assert not backend.DEV
@@ -87,6 +87,10 @@ assert Path('test').read_text()=='glass\n'
 print('PASS embedded Konsole starts, uses Glass colors and responds to input')
 t.resize(264,163);wait(135)
 assert x.session.active_display().width()>200 and x.session.active_display().height()>65
+controls = [b for b in t.head.findChildren(QToolButton) if b.isVisible()]
+assert {'Minimize', 'Maximize or restore', 'Close'}.issubset(b.accessibleName() for b in controls)
+for b in [x.actions, *controls]:
+    assert t.head.childAt(b.mapTo(t.head, b.rect().center())) is b
 snap(t,'small')
 t.resize(445,216);wait(100)
 x.actions.click()
@@ -177,5 +181,74 @@ with patch.object(backend,'DEV',True), patch.dict(os.environ,{'ION_LIVE':'0'}):
     until(lambda:Path('switch').exists())
     assert Path('switch').read_text()=='switched\n'
     print('PASS desktop shortcuts. Ctrl+K and Escape reach the shell. Ctrl+Tab and Ctrl+Shift+Tab change tiles and transfer typing focus')
+    def header_action(name):
+        buttons = desktop.tiles['Terminal'].head.findChildren(QToolButton)
+        button = next(b for b in buttons if b.accessibleName()==name)
+        assert button.isVisible() and button.isEnabled()
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        wait(70)
+    # Follow the original shell PID through minimize, restore and close.
+    type_in(x, 'echo $$ > firstpid')
+    until(lambda:Path('firstpid').exists() and Path('firstpid').read_text().endswith('\n'))
+    first = int(Path('firstpid').read_text())
+    pids = children()
+    assert first in pids
+    header_action('Minimize')
+    assert not desktop.full and not x.isVisible() and y.isVisible()
+    assert children()==pids and x.session.running and y.session.running
+    desktop.switch_to('Terminal')
+    wait(50)
+    assert x.isVisible() and x.session.active_display() is d and d.hasFocus()
+    type_in(x, 'echo $$ > restoredpid')
+    until(lambda:Path('restoredpid').exists() and Path('restoredpid').read_text()==f'{first}\n')
+    header_action('Close')
+    until(lambda:children()==pids-{first})
+    assert 'Terminal' not in desktop.tiles and y.session.running and y.isVisible()
+    type_in(y, 'echo ok > otheralive')
+    until(lambda:Path('otheralive').exists() and Path('otheralive').read_text()=='ok\n')
+    print('PASS minimize keeps the PTY, Close tears it down and the other terminal accepts input')
+    # Changing layouts must not close the remaining shell or reset a Focus session.
+    from quick_switch import snapshot
+    second,=children()
+    desktop.open('Focus',True)
+    focus=desktop.tiles['Focus'].body
+    desktop.splits['2']=[.42,.5]
+    desktop.set_free(True)
+    desktop.switch_to('Terminal#2')
+    original=snapshot(desktop)
+    layouts=[dict(name='Agenda',board=['Calendar']),
+             dict(name='Busy',board=['Calendar']+[f'Calendar#{i}' for i in range(2,7)])]
+    api.set('layouts',layouts)
+    for state in ('Focus','Paused'):
+        focus.toggle()
+        deadline,remaining=focus.deadline,focus.remaining
+        def check_sessions():
+            assert children()=={second} and y.session.running
+            assert focus.state==state
+            assert focus.timer.isActive()==(state=='Focus') and focus.deadline==deadline
+            if state=='Paused':assert focus.remaining==remaining
+        for i,item in enumerate(layouts):
+            desktop.layouts()
+            desktop.panel.cards[i].click()
+            wait(70)
+            assert desktop.layout_board==item['board'], (item['name'],desktop.layout_board)
+            assert not desktop.free and api.get('board')==item['board']
+            assert all(desktop.tiles[k].isVisible() for k in item['board'])
+            assert not y.isVisible() and not focus.isVisible()
+            if state=='Focus' and len(item['board'])==6:
+                hidden_remaining=focus.remaining
+                until(lambda:focus.remaining<hidden_remaining)
+            check_sessions()
+            desktop.layoutFeedback.undo.click()
+            wait(70)
+            assert snapshot(desktop)==original and desktop.current=='Terminal#2'
+            assert all(api.get(k)==value for k,value in original.items())
+            assert desktop.tiles['Terminal#2'].body is y and y.isVisible()
+            assert y.session.active_display().hasFocus()
+            assert desktop.tiles['Focus'].body is focus and focus.isVisible()
+            check_sessions()
+    type_in(y,'echo $$ > layoutpid')
+    until(lambda:Path('layoutpid').exists() and Path('layoutpid').read_text()==f'{second}\n')
+    print('PASS one- and six-widget layouts preserve the shell PID and running or paused Focus timer, and Undo restores settings')
     desktop.deleteLater()
     until(lambda:not children())

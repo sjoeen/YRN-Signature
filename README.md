@@ -16,6 +16,14 @@ I built Signature around how I use my laptop. When I’m writing, I want a brows
 | ![Sidebar with three browser cards](docs/images/stories.png) | ![Layout picker over the workspace](docs/images/quick-switch.png) |
 | Group open apps and widget copies along the left edge. Hover to see their cards, then scroll to switch windows. | Save a layout, preview it from the keyboard and undo a switch if you change your mind. |
 
+### Apps and window controls
+
+Open **Apps** on the left or press **Ctrl+K**. The icon grid has a row for workspace tools and a row for installed applications. Search both by name, page through either row with its arrows, or use the keyboard to select an app and press **Enter**.
+
+Use **−** to minimize a widget and reopen it from the sidebar. **×** closes that copy and ends its session, including any shell running in it. To close an external application window, right-click its sidebar icon and choose **Close window** under the right title. The app can still ask you to save.
+
+Switching layouts keeps active shells, browser tabs, timers and unfinished drafts available in the sidebar for this session. They stay out of the new preset. If six widgets already fill the layout, close one to bring a background widget back.
+
 ### One tab strip for different apps
 
 ![Window group with Firefox, Konsole and Dolphin](docs/images/window-tabs.png)
@@ -35,11 +43,12 @@ A saved group remembers the app IDs, order and selected position. When several w
 
 ![Glass switcher showing the YRN Home tile over the purple desktop](docs/images/home.png)
 
-Hold **Alt+Tab** or swipe horizontally with three fingers to find **Home**. Its tile uses the same YRN medallion as the sidebar. Select Home to reveal the desktop. Switch back to an app to restore the windows that Home tucked away. On Home, **Alt+F4** opens the power menu. In an application it keeps the usual close and save behavior.
+Use **Alt+Tab** or swipe horizontally with three fingers to choose **Home**. Home reveals the desktop even under fullscreen video or an app set to stay on top. Switch back to an app to restore the windows that Home tucked away. Previously minimized windows stay minimized unless you choose them. On Home, **Alt+F4** opens the power menu. In an application it keeps the usual close and save behavior.
 
 ### Native controls
 
 - **Desktop controls** bring audio, brightness, network, Bluetooth and app switching into a compact panel. Other windows stay interactive while it’s open.
+- The [Signature lock screen](docs/appearance.md#signature-lock-screen) pairs the YRN wallpaper with Plasma’s clock and unlock controls.
 - **Volume and brightness** share a silent Orbit indicator. [Setup and recovery](docs/workspace-controls.md) covers the indicator, notification frames and app themes.
 - **Fullscreen video** keeps the same tab and player running. Use the player’s fullscreen button or press **F** on YouTube, then press **Esc** to return.
 - **Spotify tempo** can estimate BPM from a short in-memory sample of the Spotify output. Pause playback or hide the widget to stop analysis.

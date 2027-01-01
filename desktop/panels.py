@@ -1,6 +1,6 @@
 import copy, sys, weakref
 from common import *
-from workspace import saved_board, caption
+from workspace import saved_board, caption, kind
 from quick_switch import QuickSwitch, LayoutFeedback, snapshot
 
 class MuteSwitch(QCheckBox):
@@ -64,23 +64,11 @@ class Panels:
         box.addWidget(page)
         page.show();page.focusSearch()
     def apps(self):
-        box=self.show_panel('Apps',656,595)
-        query=QLineEdit();query.setPlaceholderText('Search apps');query.setClearButtonEnabled(True);box.addWidget(query)
-        clone=QCheckBox('New copy')
-        mode=QCheckBox('Tile next app');mode.setChecked(self.pair)
-        def toggle():
-            self.close_panel();self.set_free(not self.free)
-        row(box,mode,clone,None,simple('Tile layout' if self.free else 'Free layout',toggle),simple('Edit pins',self.edit_pins),simple('Layouts',self.layouts))
-        results=scrollbox(box);buttons={}
-        for n,entry in APPS.items():
-            b=simple(n+('    ↗' if n in DIRECT else ''),lambda k=n:self.duplicate(k) if k in TILES and clone.isChecked() else self.open(k,mode.isChecked() or bool(QApplication.keyboardModifiers()&(MOD.ShiftModifier|MOD.AltModifier))),self.api.icon(n))
-            b.setStyleSheet('text-align:left;padding:9px 14px;');buttons[n]=b;results.addWidget(b)
-        query.textChanged.connect(lambda s:[b.setVisible(s.casefold() in n.casefold()) for n,b in buttons.items()])
-        def select():
-            hit=next((b for b in buttons.values() if not b.isHidden()),None)
-            if hit:hit.click()
-        query.returnPressed.connect(select);query.setFocus()
-        row(box,simple('Installed apps',lambda:(self.close_panel(),self.center.open_page('Apps'))),simple('Shortcuts',self.shortcut_panel),simple('Settings',self.settings),None,simple('Quit workspace',self.close))
+        from launcher import AppLauncher
+        box=self.show_panel('Apps',524,455)
+        launcher=AppLauncher(self)
+        box.addWidget(launcher,1)
+        launcher.query.setFocus()
     def edit_pins(self):
         box=self.show_panel('Edit pins',470,595);box.addWidget(label('Drag pins on the sidebar to change their order. Alt + 1–9 opens the first nine.'))
         buttons=scrollbox(box)
@@ -96,7 +84,30 @@ class Panels:
             b=QCheckBox(n);b.setIcon(self.api.icon(n));b.setChecked(n in self.pins)
             b.toggled.connect(lambda on,k=n,w=b:change(k,on,w));buttons.addWidget(b)
         box.addWidget(simple('Done',self.close_panel,primary=True))
+    def live_sessions(self):
+        """These widgets own work which a saved layout cannot reconstruct."""
+        from session_drafts import has_draft
+        for key,tile in self.tiles.items():
+            body=tile.body
+            if kind(key)=='Terminal' and getattr(getattr(body,'session',None),'running',False):
+                yield key
+            elif kind(key)=='Focus' and body.state in ('Focus','Paused'):
+                yield key
+            elif kind(key)=='Browser':
+                page=body
+                if hasattr(body,'stack') and hasattr(body,'tabs'):
+                    page=body.stack.currentWidget()
+                    if body.tabs.count()>1 or body.video or body.is_web_view(page) or body.address.text():
+                        yield key
+                        continue
+                if hasattr(page,'q') and page.q.text():
+                    yield key
+            elif has_draft(kind(key),body):
+                yield key
+
     def layouts(self,message=''):
+        prior_focus=self.focusWidget()
+        prior_field=prior_focus.accessibleName() if isinstance(prior_focus,QLineEdit) else ''
         self.close_panel()
         self.timer.stop()
         self.status.hide()
@@ -104,22 +115,44 @@ class Panels:
         def store():
             self.api.set('layouts',presets)
             self.layouts('✓   Layouts updated')
-        def apply(item):
+        def apply(item,minimized=(),current=None):
+            board=saved_board(item.get('board',[]))
+            # A preset replaces the board, but must never terminate a shell or lose a draft.
+            self.parked={k:self.parked.get(k,self.bounds.get(k))
+                         for k in self.live_sessions() if k not in board}
             self.lastLayoutName=item.get('name','')
-            self.board=saved_board(item.get('board',[]))
+            self.board=board
+            self.minimized=set(minimized).intersection(board)
+            if current is not None:self.current=current
             self.free=bool(item.get('free',False));self.clean=False;self.full='';self.pair=False
-            self.bounds=copy.deepcopy(item.get('bounds',{}));self.splits=copy.deepcopy(item.get('splits',{}))
+            self.bounds=copy.deepcopy(item.get('bounds',{}))
+            self.splits=copy.deepcopy(item.get('splits',{}))
             self.close_panel();self.reconcile()
+            if self.free and self.current:self.tiles[self.current].raise_()
+            self.focus_current()
         def use(item):
             previous=snapshot(self)
             previous['name']=getattr(self,'lastLayoutName','')
             full,clean,current=self.full,self.clean,self.current
+            minimized=self.minimized.copy()
+            parked=copy.deepcopy(self.parked)
+            stacking=[w.name for w in self.area.children() if w in self.tiles.values()]
             def undo():
-                self.current=current
-                apply(previous)
+                apply(previous,minimized,current)
+                for key in self.parked.keys() & parked.keys():self.parked[key]=parked[key]
                 if full in self.board:self.full=full
                 self.clean=clean
                 self.arrange()
+                if self.free:
+                    for key in stacking:
+                        if key in self.board:self.tiles[key].raise_()
+                field=prior_focus
+                if field and sip.isdeleted(field) and prior_field and current in self.tiles:
+                    field=next((w for w in self.tiles[current].body.findChildren(QLineEdit)
+                                if w.accessibleName()==prior_field and w.isVisible()),None)
+                if field and not sip.isdeleted(field) and field.isVisible() and field.isEnabled():
+                    field.setFocus()
+                else:self.focus_current()
                 self.toast('Previous layout restored')
             apply(item)
             self.layoutFeedback=LayoutFeedback(self,item['name']+' applied',undo)

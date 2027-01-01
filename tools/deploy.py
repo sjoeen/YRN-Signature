@@ -11,6 +11,15 @@ target=folder/'current'
 managed='# Ion native controls deployment'
 entries=[(home/'.config/autostart/ion-workspace.desktop',Path('/etc/xdg/autostart/ion-workspace.desktop')),
          (home/'.local/share/applications/ion-workspace.desktop',Path('/usr/share/applications/ion-workspace.desktop'))]
+# Originals used by the desktop, Apps grid, window headers and Horizon. The
+# smaller workspace icon is generated from the original later in build().
+startup_assets=(
+    'assets/workspace.png','browser_horizon.svg',
+    'konsole/YRNGlass.profile','konsole/YRNGlass.colorscheme',
+    *('assets/'+name+'.svg' for name in (
+        'Apps','search','back','more','tile','desk','switcher','alerts','Network & internet',
+        'duplicate','settings','minimize','expand','close','mic','lock','sleep','power')),
+)
 stamp=time.strftime('%Y%m%d-%H%M%S')
 def ctl(*args):
     return subprocess.check_output(['systemctl','--user',*args],text=True).strip()
@@ -46,6 +55,8 @@ def check_service():
 
 def backup():
     (root/'backups').mkdir(mode=0o700,exist_ok=True)
+    if (root/'backups').is_symlink() or (root/'backups').stat().st_uid!=os.getuid():
+        raise SystemExit('The backup directory must belong to this user and not be a link.')
     path=root/'backups'/('before-deploy-'+stamp+'.tar.gz')
     with tarfile.open(path,'x:gz') as tar:
         for src in (home/'.config/plasma-org.kde.plasma.desktop-appletsrc',home/'.config/plasmashellrc',
@@ -53,7 +64,138 @@ def backup():
                     home/'.config/gtkrc',home/'.config/gtkrc-2.0',home/'.local/state/ion/state.json',
                     *[p for p,_ in entries],target):
             if src.is_file() or src.is_dir():tar.add(src,arcname=str(src.relative_to(home)))
-    print('Backup',path.name,flush=True)
+    path.chmod(0o400)
+    print('Backup',path,flush=True)
+
+def check_build(stage,legacy):
+    """Check deferred imports and bundled artwork before replacing the desktop."""
+    import ast,json
+    required={'ion_native','desktop','common','backend'}
+    if not legacy:required.update(('controls','launcher','snip','plasma_teams'))
+    empty=set()
+    for file in stage.glob('*.py'):
+        tree=ast.parse(file.read_bytes(),filename=str(file))
+        # Python compiles a truncated module containing only a header or docstring.
+        if all(isinstance(n,ast.Pass) or (isinstance(n,ast.Expr) and isinstance(n.value,ast.Constant))
+               for n in tree.body):
+            empty.add(file.name)
+        for node in ast.walk(tree):
+            if isinstance(node,ast.Import):required.update(alias.name.split('.')[0] for alias in node.names)
+            elif isinstance(node,ast.ImportFrom) and node.module:required.add(node.module.split('.')[0])
+    required.difference_update(sys.stdlib_module_names,{'PyQt6','dbus','gi'})
+    for name in ['registry.json',*(m+'.py' for m in sorted(required))]:
+        if not (stage/name).is_file():raise SystemExit('Missing desktop file: '+name)
+        if name in empty:raise SystemExit('Empty desktop file: '+name)
+    try:registry=json.loads((stage/'registry.json').read_text(encoding='utf-8'))
+    except ValueError as exc:raise SystemExit('Invalid app registry. Nothing changed.') from exc
+    apps=registry.get('apps') if isinstance(registry,dict) else None
+    if not isinstance(apps,dict) or not apps or any(not name.strip() or not isinstance(entry,dict)
+                                                    for name,entry in apps.items()):
+        raise SystemExit('Invalid app registry. Nothing changed.')
+    if legacy:return
+    # common and preferences read these fields on startup or on first opening Settings.
+    for entry in apps.values():
+        if (not isinstance(entry.get('direct',False),bool) or
+                any(not isinstance(entry.get(k,''),str) for k in ('file','design','url'))):
+            raise SystemExit('Invalid app registry. Nothing changed.')
+    settings=registry.get('settings')
+    if (not isinstance(settings,dict) or not settings or
+            any(not isinstance(topics,list) or not all(isinstance(t,str) for t in topics)
+                for topics in settings.values())):
+        raise SystemExit('Invalid settings registry. Nothing changed.')
+    for name in startup_assets:
+        path=stage/name
+        if not path.is_file() or not path.stat().st_size:
+            raise SystemExit('Missing or empty desktop asset: '+name)
+    # AppLauncher displays every registry entry using common.Api.icon().
+    icons={p.name for p in (stage/'assets').iterdir() if p.is_file() and p.stat().st_size}
+    for app in apps:
+        icon='media-reactor.png' if app=='J.A.R.V.I.S' else app+'.svg'
+        if icon not in icons:raise SystemExit('Missing or empty desktop asset: assets/'+icon)
+
+def build(source,stage,*,legacy=False):
+    """Keep this laptop's private Qt bindings when updating from a clean checkout."""
+    import py_compile
+    bindings=target/'qt-bindings'
+    ignore=['__pycache__','*.pyc','workspace-128.png']
+    if bindings.is_symlink():
+        raise SystemExit('Unexpected link to Qt bindings. Nothing changed.')
+    if bindings.exists():ignore.append('qt-bindings')
+    stage.mkdir(mode=0o700)
+    try:
+        shutil.copytree(source,stage,dirs_exist_ok=True,symlinks=True,ignore=shutil.ignore_patterns(*ignore))
+        stage.chmod(0o700)
+        if bindings.exists():shutil.copytree(bindings,stage/'qt-bindings',symlinks=True)
+        if any(p.is_symlink() for p in stage.rglob('*')):
+            raise SystemExit('Unexpected link in the desktop build. Nothing changed.')
+        # The managed launcher uses -B. It can read prebuilt caches, but won't
+        # write them. Check source hashes even when size and timestamps coincide.
+        for file in stage.rglob('*.py'):
+            py_compile.compile(str(file),dfile=str(target/file.relative_to(stage)),doraise=True,
+                               invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+        check_build(stage,legacy)
+        icon=stage/'assets/workspace.png'
+        if icon.is_file():
+            from PyQt6.QtCore import Qt
+            from PyQt6.QtGui import QImage
+            small=QImage(str(icon)).scaled(128,128,Qt.AspectRatioMode.KeepAspectRatio,
+                                           Qt.TransformationMode.SmoothTransformation)
+            if small.isNull() or not small.save(str(icon.with_name('workspace-128.png'))):
+                raise RuntimeError('Could not prepare the workspace icon.')
+        (stage/'.ion-managed').touch()
+    except BaseException:
+        shutil.rmtree(stage)
+        raise
+
+def check_installed():
+    """A deferred update must be usable with both launchers exactly as installed."""
+    from configparser import ConfigParser
+    for d in (folder,target):
+        if d.is_symlink() or not d.is_dir() or d.stat().st_uid!=os.getuid():
+            raise SystemExit('Expected a private workspace installation. Nothing changed.')
+    for path in (target/'.ion-managed',target/'ion_native.py',*(p for p,_ in entries)):
+        if path.is_symlink() or not path.is_file() or path.stat().st_uid!=os.getuid():
+            raise SystemExit('Expected managed launchers and installation. Nothing changed.')
+    for path,_ in entries:
+        text=path.read_text()
+        config=ConfigParser(interpolation=None)
+        config.optionxform=str
+        config.read_string(text)
+        expected=f'/usr/bin/python3 -B {target}/ion_native.py --desktop'
+        if (managed not in text.splitlines() or config.get('Desktop Entry','Type',fallback='')!='Application'
+                or config.get('Desktop Entry','Exec',fallback='')!=expected
+                or config.getboolean('Desktop Entry','Hidden',fallback=False)):
+            raise SystemExit('Unexpected workspace launcher. Nothing changed.')
+
+def exchange(first,second):
+    """Atomically swap two directories on Linux, leaving both intact on failure."""
+    import ctypes
+    rename=ctypes.CDLL(None,use_errno=True).renameat2
+    rename.argtypes=[ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint]
+    rename.restype=ctypes.c_int
+    AT_FDCWD,RENAME_EXCHANGE=-100,2
+    if rename(AT_FDCWD,os.fsencode(first),AT_FDCWD,os.fsencode(second),RENAME_EXCHANGE):
+        error=ctypes.get_errno()
+        raise OSError(error,os.strerror(error))
+
+def next_login(source):
+    # No systemd calls here. The invoking terminal may itself be a YRN widget.
+    check_installed()
+    original=target.stat()
+    previous=folder/('previous-'+stamp)
+    build(source,previous)
+    staged=previous.stat()
+    try:
+        backup()
+        check_installed()
+        if not os.path.samestat(original,target.stat()):
+            raise SystemExit('Workspace changed while staging. Try again.')
+        exchange(previous,target)
+    except BaseException:
+        # Even an interruption immediately after the exchange must keep the old version.
+        if os.path.samestat(staged,previous.stat()):shutil.rmtree(previous)
+        raise
+    print('Installed for next sign-in. Running workspace left open. Previous version:',previous)
 
 def launch(path):
     ctl('daemon-reload')
@@ -66,9 +208,12 @@ def launch(path):
         raise RuntimeError('Ion did not start')
     print('Active workspace PID',pid,'at',path)
 
-def deploy(restore,source=None):
+def deploy(restore,source=None,*,defer=False):
     os.umask(0o077)
     if os.getuid()==0:raise SystemExit('Use your ordinary Kubuntu session.')
+    if defer:
+        if restore:raise SystemExit('Cannot combine --next-login and --restore.')
+        return next_login(source or root.parent/'desktop')
     old={}
     for p,_ in entries:
         if p.is_symlink() or (p.exists() and managed not in p.read_text()):
@@ -89,9 +234,8 @@ def deploy(restore,source=None):
     stage=folder/('build-'+stamp)
     prev=folder/('previous-'+stamp)
     if not restore:
-        shutil.copytree(source or root.parent/'desktop',stage,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
-        for file in stage.glob('*.py'):compile(file.read_bytes(),str(file),'exec')
-        (stage/'.ion-managed').touch()
+        # restore-look.py can supply an older release predating the snipping tool.
+        build(source or root.parent/'desktop',stage,legacy=source is not None)
     check_service()
     try:
         ctl('stop',unit)
@@ -125,5 +269,6 @@ def deploy(restore,source=None):
     subprocess.run(['kbuildsycoca6','--noincremental'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 
 if __name__=='__main__':
-    if sys.argv[1:] not in ([],['--restore']):raise SystemExit('Usage: deploy.py [--restore]')
-    deploy('--restore' in sys.argv)
+    if sys.argv[1:] not in ([],['--restore'],['--next-login']):
+        raise SystemExit('Usage: deploy.py [--restore | --next-login]')
+    deploy('--restore' in sys.argv,defer='--next-login' in sys.argv)

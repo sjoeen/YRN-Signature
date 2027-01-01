@@ -6,9 +6,13 @@ from unittest.mock import Mock,patch
 os.environ['QT_QPA_PLATFORM']='offscreen'
 os.environ.pop('ION_LIVE',None)
 sys.path.insert(0,str(Path('desktop').resolve()))
-from PyQt6.QtWidgets import QWidget,QApplication
+from PyQt6.QtCore import QPoint
+from PyQt6.QtGui import QIcon
+from PyQt6.QtQml import QJSEngine
+from PyQt6.QtWidgets import QWidget,QApplication,QMenu
 from PyQt6.QtTest import QTest
 import window_links as wl
+from workspace import Workspace
 app=QApplication([])
 ONE='0_{00000000-1111-2222-3333-444444444444}'
 TWO='0_{00000000-1111-2222-3333-444444444445}'
@@ -43,6 +47,7 @@ class Links(TestCase):
         self.assertFalse(self.links.activate(ONE))
         self.assertFalse(self.links.bind(self.body,ONE))
         self.assertFalse(self.links.toggle(ONE))
+        self.assertFalse(self.links.request_close(ONE))
         self.links.refresh()
         self.script.assert_not_called()
         self.host.api.rpc.assert_not_called()
@@ -83,6 +88,8 @@ class Links(TestCase):
         self.assertFalse(self.links.activate(ONE))
         self.assertFalse(self.links.bind(self.body,ONE))
         self.assertFalse(self.links.bind(self.body,"')"))
+        self.assertFalse(self.links.request_close(ONE))
+        self.assertFalse(self.links.request_close("')"))
         self.script.assert_not_called()
         self.host.api.rpc.assert_not_called()
 
@@ -92,6 +99,62 @@ class Links(TestCase):
         self.assertIn(json.dumps({ONE:'minimize'}),self.script.call_args.args[0])
         self.assertTrue(self.links.toggle(TWO))
         self.host.api.rpc.assert_called_once_with('systemAction',dict(action='activate',value=TWO))
+
+    def test_close_menu(self):
+        host=self.host
+        host.links=self.links
+        host.all_widgets=[]
+        host.groups={'@demo':self.apps}
+        host.linked={}
+        host.api.icon.return_value=QIcon()
+        def actions():
+            menus=[]
+            with patch.object(QMenu,'exec',lambda menu,pos:menus.append(menu)):
+                Workspace.rail_menu(host,'@demo',QPoint())
+            return [a for a in menus[0].actions() if a.text()=='Close window']
+        self.assertFalse(actions())
+        self.links.live=True
+        first,second=actions()
+        first.trigger()
+        self.assertIn(json.dumps({ONE:'close'}),self.script.call_args.args[0])
+        second.trigger()
+        self.assertIn(json.dumps({TWO:'close'}),self.script.call_args.args[0])
+        self.assertEqual(self.links.windows,self.apps)
+        self.assertEqual(self.changed.call_count,1)
+        self.links._set(self.apps[1:])
+        first.trigger()
+        self.assertEqual(self.script.call_count,2)
+        self.host.api.rpc.assert_not_called()
+
+    def test_close_eligibility(self):
+        # Run the actual generated KWin code against a target and its sibling.
+        for flags,expected in [({},1),({'closeable':False},0),({'lockScreen':True},0),
+                               ({'pid':os.getpid()},0),({'normalWindow':False},0),
+                               ({'normalWindow':False,'dialog':True},1),
+                               ({'deleted':True},0),({'specialWindow':True},0),
+                               ({'skipTaskbar':True},0),({'popupWindow':True},0)]:
+            with self.subTest(flags=flags):
+                engine=QJSEngine()
+                result=engine.evaluate("""
+                    function client(id) {
+                        return {internalId:id,normalWindow:true,closeable:true,
+                                calls:0,closeWindow(){this.calls++}};
+                    }
+                    const a=client('%s'), b=client('%s');
+                    Object.assign(a,%s);
+                    const workspace={windowList:()=>[a,b]};
+                    %s
+                    [a.calls,b.calls]
+                """%(ONE[2:],TWO[2:],json.dumps(flags),wl._move_code({ONE:'close'})))
+                self.assertFalse(result.isError(),result.toString())
+                self.assertEqual(result.toVariant(),[expected,0])
+
+    def test_close_failure(self):
+        self.links.live=True
+        self.script.side_effect=RuntimeError()
+        self.assertFalse(self.links.request_close(ONE))
+        self.host.toast.assert_called_once()
+        self.assertEqual(self.links.windows,self.apps)
 
     def test_dialog(self):
         self.links.live=True

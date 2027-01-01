@@ -5,10 +5,22 @@ from common import *
 from personal import Browser, ENGINES, key, DEFAULT_SITES
 from browser_horizon import Horizon, APPS_ROW
 
-def load_engine():
+def _bindings_path():
     import PyQt6
     folder=str(ROOT/'qt-bindings')
     if folder not in PyQt6.__path__:PyQt6.__path__.append(folder)
+
+
+def engine_available():
+    """Check for the bindings without loading Chromium to draw the Qt start page."""
+    from importlib.util import find_spec
+    _bindings_path()
+    return all(find_spec('PyQt6.'+name) is not None
+               for name in ('QtWebEngineCore','QtWebEngineWidgets'))
+
+
+def load_engine():
+    _bindings_path()
     from PyQt6 import QtWebEngineCore as web
     from PyQt6.QtWebEngineWidgets import QWebEngineView
     return web,QWebEngineView
@@ -138,7 +150,7 @@ class VideoWindow(QWidget):
             self.slot.deleteLater()
             if stack.currentWidget()==view:
                 view.show()
-                tabs.update_bar(view)
+                tabs.update_bar(view,preserve_draft=True)
                 view.setFocus()
         self.hide()
         self.deleteLater()
@@ -148,16 +160,10 @@ class Tabs(QWidget):
     def __init__(self,api):
         super().__init__()
         self.api=api
-        self.web,self.viewClass=load_engine()
+        if not engine_available():raise ImportError('Qt WebEngine bindings not installed')
+        self.web=self.viewClass=None
         self.video=None
         self.setMinimumSize(0,0)
-        if not hasattr(api,'webProfile'):
-            # Keep cookies and site preferences in an isolated, per-user Chromium store.
-            profile=self.web.QWebEngineProfile('Ion',api)
-            profile.setPersistentStoragePath(str(api.path.parent/'web-profile'))
-            profile.setCachePath(str(api.path.parent/'web-cache'))
-            profile.settings().setAttribute(self.web.QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows,False)
-            api.webProfile=profile
         self.setStyleSheet("""
           QTabBar {background:transparent;font-size:13px;font-weight:550}
           QTabBar::tab {color:#ece0fc;background:transparent;border-radius:10px;padding:2px 10px;margin:1px 3px}
@@ -228,8 +234,17 @@ class Tabs(QWidget):
     def resizeEvent(self,event):
         self.fit_bar()
 
+    def hideEvent(self,event):
+        # A hidden tile must reclaim its view. KWin can minimize the separate
+        # fullscreen window for Home without ending the site's fullscreen session.
+        if self.video and not event.spontaneous():self.video.finish()
+        super().hideEvent(event)
+
+    def is_web_view(self,view):
+        return self.viewClass is not None and isinstance(view,self.viewClass)
+
     def fit_bar(self):
-        on_page=isinstance(self.stack.currentWidget(),self.viewClass)
+        on_page=self.is_web_view(self.stack.currentWidget())
         self.external.setVisible(on_page and self.width()>400)
         self.forward.setVisible(on_page and self.width()>290)
         self.reload.setVisible(self.width()>228)
@@ -275,11 +290,13 @@ class Tabs(QWidget):
 
     def action(self,cmd):
         view=self.stack.currentWidget()
-        if isinstance(view,self.viewClass):getattr(view,cmd)()
+        if self.is_web_view(view):
+            self.address.setModified(False)
+            getattr(view,cmd)()
 
     def outside(self):
         view=self.stack.currentWidget()
-        if isinstance(view,self.viewClass) and Browser.valid(view.url().toString()):
+        if self.is_web_view(view) and Browser.valid(view.url().toString()):
             self.api.rpc('web',{'url':view.url().toString()})
 
     def refresh_rail(self):
@@ -322,11 +339,14 @@ class Tabs(QWidget):
         self.stack.insertWidget(destination,page)
         self.switched(self.tabs.currentIndex())
 
-    def update_bar(self,view):
+    def update_bar(self,view,*,preserve_draft=False):
         if self.stack.currentWidget()!=view:return
-        is_web=isinstance(view,self.viewClass)
-        self.address.setText(view.url().toString() if is_web else '')
-        self.address.setCursorPosition(0)
+        is_web=self.is_web_view(view)
+        # A slow response can arrive after the user starts typing another
+        # query. Keep that edit even if focus moved to a menu in the meantime.
+        if not (preserve_draft and self.address.isModified()):
+            self.address.setText(view.url().toString() if is_web else '')
+            self.address.setCursorPosition(0)
         self.fit_bar()
         self.back.setEnabled(is_web and view.history().canGoBack())
         self.forward.setEnabled(is_web and view.history().canGoForward())
@@ -350,7 +370,7 @@ class Tabs(QWidget):
         if k=='Browser':
             for i in range(self.stack.count()):
                 view=self.stack.widget(i)
-                if isinstance(view,self.viewClass):self.colors(view)
+                if self.is_web_view(view):self.colors(view)
 
     def system_colors(self):
         if self.api.get('Browser',{}).get('scheme')=='System':self.preference('Browser')
@@ -374,12 +394,21 @@ class Tabs(QWidget):
         if not Browser.valid(url):
             self.api.toast('Use an HTTP or HTTPS address.');return
         view=self.stack.currentWidget()
-        if not isinstance(view,self.viewClass):
+        if not self.is_web_view(view):
+            if self.web is None:
+                try:self.web,self.viewClass=load_engine()
+                except (ImportError,OSError):
+                    # A module may exist but have missing native dependencies.
+                    self.api.toast('Built-in tabs unavailable. Opening links with your default browser.')
+                    self.api.rpc('web',{'url':url})
+                    return
             idx=self.stack.currentIndex()
-            self.stack.removeWidget(view);view.deleteLater()
+            home=view
             view=self.web_view()
+            self.stack.removeWidget(home);home.deleteLater()
             self.stack.insertWidget(idx,view)
             self.stack.setCurrentIndex(idx)
+        self.address.setModified(False)
         view.setUrl(QUrl(url));view.setFocus()
 
     def fullscreen(self,view,request):
@@ -398,9 +427,24 @@ class Tabs(QWidget):
 
     def web_view(self):
         web=self.web
+        # Horizon is a native widget. Start Chromium only on the first web navigation.
+        api=self.api
+        if not hasattr(api,'webProfile'):
+            # Keep cookies and site preferences in an isolated, per-user Chromium store.
+            profile=web.QWebEngineProfile('Ion',api)
+            profile.setPersistentStoragePath(str(api.path.parent/'web-profile'))
+            profile.setCachePath(str(api.path.parent/'web-cache'))
+            profile.settings().setAttribute(web.QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows,False)
+            api.webProfile=profile
         class Page(web.QWebEnginePage):
             def acceptNavigationRequest(page,url,kind,main):
-                return not main or url.scheme() in ('http','https','about')
+                if not main:return True
+                if url.scheme() not in ('http','https','about'):return False
+                nav=page.NavigationType
+                if (kind in (nav.NavigationTypeLinkClicked,nav.NavigationTypeFormSubmitted)
+                        and self.stack.currentWidget() is v):
+                    self.address.setModified(False)
+                return True
         v=self.viewClass()
         v.setPage(Page(self.api.webProfile,v))
         self.colors(v)
@@ -417,7 +461,7 @@ class Tabs(QWidget):
                 self.tabs.setTabToolTip(i,text[:120])
         def loaded(ok):
             if self.stack.indexOf(v)<0:return
-            self.update_bar(v)
+            self.update_bar(v,preserve_draft=True)
             url=v.url().toString()
             if ok and Browser.valid(url):
                 history=self.api.get('horizon.visits',[])
@@ -431,7 +475,7 @@ class Tabs(QWidget):
             if i>=0:self.tabs.setTabIcon(i,image if not image.isNull() else self.api.icon('Browser'))
         v.iconChanged.connect(tab_icon)
         v.titleChanged.connect(title)
-        v.urlChanged.connect(lambda _:self.update_bar(v))
+        v.urlChanged.connect(lambda _:self.update_bar(v,preserve_draft=True))
         v.loadFinished.connect(loaded)
         def close_view():
             leave_video()

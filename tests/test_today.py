@@ -46,4 +46,56 @@ assert h.deskTime.isVisible()
 a.set('desktopClock',False);assert not h.deskTime.isVisible()
 a.set('motion',False);h.open('Focus');QTest.qWait(100)
 assert not hasattr(h.tiles['Focus'],'_fadeAnim')
+
+# A removed event keeps each Calendar's Undo alive across layout switches.
+h.dismiss_all()
+h.open('Calendar',True)
+first=h.tiles['Calendar'].body
+first.delete(first.find('0'))
+h.duplicate('Calendar')
+second=h.tiles['Calendar#2'].body
+second.delete(second.find('1'))
+six=['Today']+[f'Today#{i}' for i in range(2,7)]
+a.set('layouts',[dict(name='Calendars',board=['Today','Calendar#2','Calendar#3']),
+                 dict(name='Full',board=six),dict(name='Solo',board=['Today'])])
+
+def apply_layout(name):
+ h.layouts()
+ app.processEvents()
+ next(card for card in h.panel.cards if card.text()==name).click()
+ app.processEvents()
+ return h.tiles['Today'].body
+
+# Keep the active calendar when more than one is visible.
+w=apply_layout('Calendars')
+third=h.tiles['Calendar#3'].body
+h.switch_to('Calendar#3')
+w.open_event('2')
+assert third.editor.isVisible() and third.editor.windowTitle()=='Edit event'
+third.editor.reject()
+
+# Prefer the visible copy over both minimized and parked calendars.
+h.minimize('Calendar#2')
+QTest.mouseClick(w.event,Qt.MouseButton.LeftButton)
+assert third.editor.isVisible() and h.minimized=={'Calendar','Calendar#2'}
+third.editor.reject()
+
+# A failed restore must leave maximization untouched and open no dialog.
+w=apply_layout('Full')
+h.expand('Today')
+w.event.click()
+assert h.full=='Today' and h.board==six and h.status.isVisible()
+assert set(h.parked)=={'Calendar','Calendar#2'} and not app.activeModalWidget()
+assert not hasattr(first,'editor') and not hasattr(second,'editor')
+
+# The only surviving Calendar can have a numbered key.
+w=apply_layout('Solo')
+h.remove('Calendar')
+w.choose(d+timedelta(days=1))
+w.event.click()
+assert h.board==['Today','Calendar#2'] and h.tiles['Calendar#2'].body is second
+assert second.isVisible() and second.editor.isVisible() and second.selected==w.selected
+second.editor.reject()
+second.undo()
+assert second.find('1')
 h.close();print('Today, Tasks, Calendar, Focus, layout and motion tests passed')

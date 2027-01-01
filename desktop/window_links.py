@@ -83,7 +83,7 @@ def _record(item):
 
 
 # KWin delivers updates directly to this process's unique session-bus name.
-# The receiving object exposes only a metadata callback, never a command API.
+# The receiving object accepts status and focus notifications from the observer.
 _OBSERVE="""
 const output = function() {
     const rows = [];
@@ -99,55 +99,124 @@ const output = function() {
 // Only the workspace process may contribute a Home tile. Its interactive
 // bottom layer is distinct from its top-level controls and regular clients.
 const homeName = "yrn-signature-home";
-let tucked = [];
+const homes = new Set();
+let tucked = new Set();
+const dialogStates = new Map();
+let switchingHome = false, shownHome = null;
+function recoverHome(w) {
+    // KWin can give Home focus while a fullscreen player still covers every
+    // pixel. A click on exposed desktop space must leave other windows alone.
+    if (!w || !homes.has(w) || w.deleted || !w.active || w.lockScreen || switchingHome) return;
+    const screen = w.output?.geometry;
+    if (!screen) return;
+    if (workspace.stackingOrder.some(c => {
+        if (!c.fullScreen || c.minimized || c.hidden || !c.minimizable || !appOnScreen(c,w)) return false;
+        const frame = c.frameGeometry;
+        return frame && frame.x <= screen.x && frame.y <= screen.y &&
+            frame.x + frame.width >= screen.x + screen.width && frame.y + frame.height >= screen.y + screen.height;
+    })) w.objectName = homeName + "-reveal";
+}
+function appWindow(w) {
+    // Switcher and taskbar visibility say nothing about whether a floating
+    // window covers Home. Horizon's fullscreen player also shares our PID.
+    if (!w || w.deleted || w.specialWindow || w.popupWindow || w.lockScreen ||
+        !(w.normalWindow || w.dialog) || homes.has(w)) return false;
+    return w.pid !== ION_PID || w.fullScreen || String(w.caption).startsWith("Fullscreen video");
+}
 function appOnScreen(w, home) {
-    if (!w || w.deleted || w.specialWindow || w.popupWindow || w.skipTaskbar ||
-        w.skipSwitcher || !w.normalWindow || w.pid === ION_PID || !w.wantsInput ||
-        w.output !== home.output) return false;
+    if (!appWindow(w) || w.output !== home.output) return false;
     return (w.onAllDesktops || w.desktops.indexOf(workspace.currentDesktop) !== -1) &&
         (!w.activities.length || w.activities.indexOf(workspace.currentActivity) !== -1);
 }
+function syncDialogs(clients, roots, selected) {
+    // KWin propagates minimization and restoration to transient descendants
+    // even across outputs. Correct affected families in parent-first order.
+    const affected = new Set(roots), seen = new Set();
+    function sync(c) {
+        if (!appWindow(c) || !c.transientFor || seen.has(c)) return;
+        seen.add(c);
+        const parent = c.transientFor, id = String(c.internalId);
+        if (!dialogStates.has(id) || parent.deleted) return;
+        sync(parent);
+        if (!affected.has(String(parent.internalId))) return;
+        affected.add(id);
+        const hide = c !== selected && (tucked.has(id) || dialogStates.get(id));
+        if (c.minimized !== hide) c.minimized = hide;
+    }
+    clients.forEach(sync);
+}
 function offerHome(w) {
-    if (w.pid !== ION_PID || !w.normalWindow || !w.wantsInput ||
-        w.objectName === homeName) return;
+    if (w.pid !== ION_PID || !w.normalWindow || !w.wantsInput || homes.has(w)) return;
     // A native child (for example a WebEngine surface) can make Qt
     // recreate the top level as an ordinary, titled Wayland window.
     const layer = w.layer === 1 && w.skipTaskbar && !w.caption;
     const regular = String(w.desktopFileName) === "ion-workspace" &&
                     w.caption === "Workspace";
-    if (!layer && !regular) return;
+    // KWin retains objectName when the observer is reloaded, but its old
+    // signal connections are gone. Track connections per script instance.
+    if (!layer && !regular && w.objectName !== homeName && w.objectName !== homeName + "-reveal") return;
+    homes.add(w);
     w.objectName = homeName;
     if (regular) {
         w.skipTaskbar = true;
         w.keepBelow = true;
+        // Match the layer surface so activating Home keeps the current desktop.
+        w.onAllDesktops = true;
     }
     w.skipSwitcher = false;
-    // Clicking an exposed widget must never minimize the user's applications.
-    // Only explicit switcher selections request a reveal on our own surface.
+    // The switcher and the fullscreen recovery path use the same marker.
     w.objectNameChanged.connect(function() {
         if (w.objectName !== homeName + "-reveal") return;
         w.objectName = homeName;
-        if (!w.active) return;
-        for (const client of workspace.stackingOrder) {
-            if (!appOnScreen(client, w) || client.minimized || !client.minimizable) continue;
-            client.minimized = true;
-            if (client.minimized) tucked.push(String(client.internalId));
-        }
+        if (!w.active || switchingHome) return;
+        // Minimizing a fullscreen client or its transient can briefly move
+        // focus. Don't let that event undo a reveal in the middle of the loop.
+        switchingHome = true;
+        try {
+            // Snapshot visibility before a parent can minimize its children.
+            const clients = workspace.stackingOrder;
+            for (const c of clients) {
+                if (!appWindow(c) || !c.transientFor) continue;
+                const id = String(c.internalId);
+                if (!dialogStates.has(id)) dialogStates.set(id, c.minimized);
+            }
+            const visible = clients.filter(c => appOnScreen(c, w) && !c.minimized);
+            for (const client of visible) {
+                if (!client.minimized && client.minimizable) client.minimized = true;
+            }
+            for (const client of visible) {
+                if (client.minimized) tucked.add(String(client.internalId));
+            }
+            if (tucked.size) syncDialogs(clients, tucked, null);
+            else dialogStates.clear();
+            if (!w.deleted && workspace.activeWindow !== w) workspace.activeWindow = w;
+            // A queued switcher marker can follow the fullscreen recovery.
+            if (shownHome !== w || visible.length)
+                callDBus(ION_BUS, ION_PATH, "org.ionworkspace.WindowObserver", "HomeShown");
+            shownHome = w;
+        } finally { switchingHome = false; }
     });
 }
 function restoreFromHome(w) {
-    if (!tucked.length || !w || w.specialWindow || w.skipTaskbar ||
-        w.skipSwitcher || !w.normalWindow || w.pid === ION_PID) return;
+    if (switchingHome || !tucked.size || !appWindow(w)) return;
     const ids = tucked;
-    tucked = [];
+    tucked = new Set();
     const clients = workspace.windowList();
     for (const id of ids) {
         const c = clients.find(item => String(item.internalId) === id);
         if (c && !c.deleted && c.minimized) c.minimized = false;
     }
+    syncDialogs(clients, ids, w);
+    dialogStates.clear();
     if (!w.deleted && workspace.activeWindow !== w) workspace.activeWindow = w;
 }
-workspace.windowActivated.connect(restoreFromHome);
+workspace.windowActivated.connect(function(w) {
+    if (!w || switchingHome) return;
+    callDBus(ION_BUS, ION_PATH, "org.ionworkspace.WindowObserver", "Activation", homes.has(w));
+    shownHome = null;
+    recoverHome(w);
+    restoreFromHome(w);
+});
 const watch = function(w) {
     offerHome(w);
     if (w.pid === ION_PID) {
@@ -161,9 +230,10 @@ const watch = function(w) {
     }
 };
 workspace.windowAdded.connect(function(w) {watch(w);output();});
-workspace.windowRemoved.connect(output);
+workspace.windowRemoved.connect(function(w) {homes.delete(w);output();});
 workspace.windowActivated.connect(output);
 workspace.windowList().forEach(watch);
+recoverHome(workspace.activeWindow);
 output();
 """
 
@@ -196,12 +266,17 @@ def _script(code,name,keep=False):
 
 
 def _move_code(commands):
-    # Only validated UUIDs, booleans and integer rectangles reach KWin.
+    # Only validated UUIDs, fixed commands and integer rectangles reach KWin.
     return 'const moves='+json.dumps(commands)+';\n'+"""
 for (const w of workspace.windowList()) {
     const cmd = moves["0_"+String(w.internalId)];
     if (!cmd || w.specialWindow || w.popupWindow || w.deleted || w.skipTaskbar ||
         !(w.normalWindow || w.dialog)) continue;
+    if (cmd === "close") {
+        // The fallback window list may include our own desktop surface.
+        if (w.pid !== ION_PID && !w.lockScreen && w.closeable) w.closeWindow();
+        continue;
+    }
     if (cmd === "minimize") {
         if (w.minimizable) w.minimized=true;
         continue;
@@ -223,15 +298,25 @@ for (const w of workspace.windowList()) {
     }
     if (focus) workspace.activeWindow=w;
 }
-"""
+""".replace('ION_PID',str(os.getpid()))
 
 
 class _Receiver(QObject):
     received=pyqtSignal(str)
+    activated=pyqtSignal(bool)
+    homeShown=pyqtSignal()
 
     @pyqtSlot(str)
     def Status(self,text):
         self.received.emit(text)
+
+    @pyqtSlot(bool)
+    def Activation(self,home):
+        self.activated.emit(home)
+
+    @pyqtSlot()
+    def HomeShown(self):
+        self.homeShown.emit()
 
 
 class WindowLinks(QObject):
@@ -250,6 +335,7 @@ class WindowLinks(QObject):
         self._path='/IonWindowLinks/w'+uuid.uuid4().hex
         self._watching=False
         self._pending=False
+        self._walk=QTimer(self,singleShot=True,interval=25)
         self._events=QTimer(self)
         self._events.setSingleShot(True)
         self._events.timeout.connect(self._update)
@@ -262,12 +348,52 @@ class WindowLinks(QObject):
             self._bus=QDBusConnection.sessionBus()
             self._receiver=_Receiver(self)
             self._receiver.received.connect(self._receive)
+            self._receiver.activated.connect(self._activated)
+            self._receiver.homeShown.connect(self._home_shown)
+            self._bus.connect('org.kde.kglobalaccel','/component/kwin','org.kde.kglobalaccel.Component',
+                              'globalShortcutPressed',self._shortcut)
             self._registered=self._bus.registerObject(self._path,_INTERFACE,self._receiver,
                                         self._bus.RegisterOption.ExportAllSlots)
             self._ownerWatch=QDBusServiceWatcher(_SERVICE,self._bus,parent=self)
             self._ownerWatch.serviceOwnerChanged.connect(self._owner)
             QApplication.instance().aboutToQuit.connect(self.shutdown)
             QTimer.singleShot(0,self.refresh)
+
+    @pyqtSlot(str,str,'qlonglong')
+    def _shortcut(self,component,action,stamp):
+        # A quick Alt+Tab can commit before the TabBox QML is ever shown.
+        # Match only KWin's window cycle and its next immediate activation.
+        if component=='kwin' and action in ('Walk Through Windows','Walk Through Windows (Reverse)'):
+            self._walk.start()
+
+    def _activated(self,home):
+        if not self._walk.isActive():return
+        self._walk.stop()
+        if home:self.reveal_home(activate=False)
+
+    def _home_shown(self):
+        # The controls panel is a separate layer, not a minimizable KWin client.
+        if self.live and self.host.center.isVisible():self.host.center.dismiss()
+
+    def reveal_home(self,activate=True):
+        if not self.live or not self._watching:return False
+        code="""
+const home = workspace.windowList().find(w => w.pid === ION_PID && !w.deleted &&
+    w.objectName === "yrn-signature-home");
+if (home && !workspace.activeWindow?.lockScreen) {
+    if (ACTIVATE) {
+        if (home.minimized) home.minimized = false;
+        workspace.activeWindow = home;
+    }
+    if (home.active) home.objectName = "yrn-signature-home-reveal";
+}
+"""
+        try:
+            _script(code.replace('ION_PID',str(os.getpid())).replace('ACTIVATE',json.dumps(activate)),
+                    'ion-home-'+uuid.uuid4().hex)
+            return True
+        except Exception:
+            return False
 
     def shutdown(self):
         if not self.live:return
@@ -368,6 +494,16 @@ class WindowLinks(QObject):
         if any(w['id']==wid and w['active'] for w in self.windows):
             return self._move({wid:'minimize'})
         return self.activate(wid)
+
+    def request_close(self,wid):
+        # The client may cancel its save prompt. Only the observer removes it.
+        if not self._known(wid):return False
+        try:
+            _script(_move_code({wid:'close'}),'ion-window-close-'+uuid.uuid4().hex)
+            return True
+        except Exception:
+            self.host.toast('KWin could not request that window to close.')
+            return False
 
     def _restored(self,ids):
         # A second tab switch can arrive before the next coalesced KWin event.

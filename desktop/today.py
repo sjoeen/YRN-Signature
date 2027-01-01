@@ -102,7 +102,7 @@ class DeskTime(QAbstractButton):
         size=int(trim(min(area.height()*.22,area.width()*.145),132,236))
         left=round(area.width()*.1)
         self.setGeometry(left,max(4,round(area.height()*.35-size*.5)),min(area.width()-left,size*3),size)
-        self.setVisible(not self.host.board and not self.host.clean and self.host.api.get('desktopClock',True))
+        self.setVisible(not self.host.layout_board and not self.host.clean and self.host.api.get('desktopClock',True))
 
 
 class Weekday(QAbstractButton):
@@ -179,8 +179,6 @@ class Today(QWidget):
         self.input.setMaxLength(200)
         self.input.setAccessibleName('New task')
         self.input.returnPressed.connect(self.add_task)
-        self.input.setText(getattr(api,'agendaDraft'+instance,''))
-        self.input.textChanged.connect(lambda s:setattr(api,'agendaDraft'+instance,s))
         self.add=simple('+',self.add_task,primary=True)
         self.add.setAccessibleName('Save task');self.add.setFixedWidth(38)
         row(self.root,self.input,self.add)
@@ -233,10 +231,15 @@ class Today(QWidget):
 
     def open_event(self,ident):
         host=self.api.host
-        key=next((k for k in host.board if k.partition('#')[0]=='Calendar'),'Calendar')
+        # Prefer the active or visible Calendar before restoring a hidden copy.
+        candidates=[host.current,*host.layout_board,*host.all_widgets]
+        key=next((k for k in candidates if k.partition('#')[0]=='Calendar'),'Calendar')
         if key not in host.tiles:host.open('Calendar',True)
         if key not in host.tiles:return
-        if host.full and host.full!=key:host.full='';host.arrange()
+        if key in host.minimized or (host.full and host.full!=key):
+            if not host.resume_parked(key):return
+            host.full=''
+            host.switch_to(key)
         host.tiles[key].raise_()
         cal=host.tiles[key].body
         cal.select(self.selected)

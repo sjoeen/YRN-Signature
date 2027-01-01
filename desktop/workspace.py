@@ -61,7 +61,7 @@ class Workspace:
     def window_list(self):
         grouped={}
         used=set()
-        unpinned=list(dict.fromkeys(kind(k) for k in self.board
+        unpinned=list(dict.fromkeys(kind(k) for k in self.all_widgets
             if kind(k) in APPS and kind(k) not in self.pins and kind(k)!='Performance'))
         for pin in self.pins+unpinned:
             matches=[w for w in self.links.for_app(pin) if w['id'] not in used]
@@ -95,7 +95,9 @@ class Workspace:
         if len(self.board)>=6:
             self.toast('Six widgets are open. Close one to make room.');return
         self.close_panel()
-        k=next_key(name,self.board)
+        k=next_key(name,self.all_widgets)
+        if not k:
+            self.toast('Six copies are open. Close one to make room.');return
         if not self.board:self.free=True
         maximized=bool(self.full)
         self.clean=False;self.pair=False;self.full=''
@@ -105,7 +107,9 @@ class Workspace:
                 self.bounds[k]=[max(0,(t.x()+32)/max(1,a.width())),max(0,(t.y()+35)/max(1,a.height())),
                                 t.width()/max(1,a.width()),t.height()/max(1,a.height())]
         self.board.append(k)
-        self.reconcile();self.current=k;self.tiles[k].raise_()
+        self.current=k
+        self.reconcile()
+        self.focus_tile(k)
         self.toast(caption(k)+' opened')
 
     def present_window(self,wid):
@@ -175,9 +179,10 @@ class Workspace:
             menu.addAction('Open '+name,lambda:self.open(name))
         if name in TILES:
             menu.addAction('New '+name+' widget',lambda:self.duplicate(name))
-        for key in self.board:
+        for key in self.all_widgets:
             if kind(key)==name:
-                menu.addAction(caption(key),lambda checked=False,k=key:self.switch_to(k))
+                title=('Restore ' if key in self.minimized else '')+caption(key)
+                menu.addAction(title,lambda checked=False,k=key:self.switch_to(k))
         for w in self.groups.get(name,[]):
             menu.addSeparator()
             menu.addAction(self.links.icon(w),w['title'][:65].replace('&','&&'),lambda checked=False,i=w['id']:self.present_window(i))
@@ -187,6 +192,8 @@ class Workspace:
             menu.addAction('Fit to widget',lambda checked=False,rec=w:self.join_window(rec))
             if self.linked:
                 menu.addAction('Fit to a separate widget',lambda checked=False,rec=w:self.join_window(rec,True))
+            if self.links.live:
+                menu.addAction('Close window',lambda checked=False,i=w['id']:self.links.request_close(i))
         if not menu.isEmpty():menu.exec(pos)
         menu.deleteLater()
 
@@ -202,22 +209,29 @@ class Workspace:
         return True
 
     def switch_to(self,key):
-        if key not in self.tiles:return
+        if key not in self.tiles or not self.resume_parked(key):return
         self.close_panel()
+        self.minimized.discard(key)
         self.clean=False
         if self.full:self.full=key
         self.current=key
-        self.arrange(True);self.tiles[key].raise_()
+        self.arrange(True)
+        self.focus_tile(key)
+        if key in self.linked:self.present_window(self.linked[key]['id'])
+
+    def focus_tile(self,key):
+        # Keep typing and header actions on the copy now in front.
+        self.tiles[key].raise_()
         target=self.tiles[key].body
         field=next((w for w in target.findChildren(QLineEdit) if w.isVisible() and w.isEnabled() and not w.isReadOnly()),None)
         (field or target).setFocus()
-        if key in self.linked:self.present_window(self.linked[key]['id'])
 
     def cycle_widgets(self,step):
-        if not self.board:return
+        keys=self.board if len(self.board)>=6 else self.all_widgets
+        if not keys:return
         k=self.full or self.current
-        idx=self.board.index(k) if k in self.board else -1
-        self.switch_to(self.board[(idx+step)%len(self.board)])
+        idx=keys.index(k) if k in keys else (-1 if step>0 else 0)
+        self.switch_to(keys[(idx+step)%len(keys)])
 
     def toggle_rail(self):
         self.railHidden=not self.railHidden
@@ -276,9 +290,16 @@ class Workspace:
         key=next((k for k,v in self.shortcuts.items() if v==pressed),None)
         if not key:return False
         if e.isAutoRepeat():return True
+        def duplicate_focused():
+            focused=QApplication.focusWidget()
+            target=self.current or (self.board[-1] if self.board else '')
+            if focused:
+                target=next((name for name,tile in self.tiles.items()
+                             if focused is tile or tile.isAncestorOf(focused)),target)
+            self.duplicate(self.full or target)
         actions={'Apps':self.apps,'Hide widgets':self.hide_tiles,'Sidebar':self.toggle_rail,
                  'Layouts':self.layouts,'Controls':self.center.toggle,
                  'Next widget':lambda:self.cycle_widgets(1),'Previous widget':lambda:self.cycle_widgets(-1),
-                 'Duplicate widget':lambda:self.duplicate(self.full or self.current or (self.board[-1] if self.board else ''))}
+                 'Duplicate widget':duplicate_focused}
         actions[key]()
         return True

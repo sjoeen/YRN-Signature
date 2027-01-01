@@ -7,6 +7,7 @@ The windowed preview and the installed desktop share the same Qt widgets. The la
 | Component | Responsibility |
 | --- | --- |
 | [Launcher](../desktop/ion_native.py) | Creates the app, separates live and preview state and attaches the optional LayerShellQt surface. |
+| [Apps grid](../desktop/launcher.py) | Reads launchable desktop entries on demand through the native service. Search and paging stay local. Launch requests use the desktop entry ID. |
 | [Desktop](../desktop/desktop.py) and [workspace](../desktop/workspace.py) | Manage focus, widget copies, the six-tile limit, saved layouts and transitions. |
 | [Stories](../desktop/stories.py) and [previews](../desktop/thumbnails.py) | Group running windows, display internal snapshots and manage a temporary portal session for an external window. |
 | [Window links](../desktop/window_links.py) and [joined windows](../desktop/joined.py) | Receive KWin events and fit chosen native windows into the space below a tab strip. |
@@ -14,6 +15,12 @@ The windowed preview and the installed desktop share the same Qt widgets. The la
 | [Browser](../desktop/browser_tabs.py) and [Horizon](../desktop/browser_horizon.py) | Provide an isolated Qt WebEngine profile, navigation and the painted start page. |
 | [System controls](../desktop/controls.py) and [native services](../desktop/system_native.py) | Connect the panel to Plasma, WirePlumber, NetworkManager and other desktop services. |
 | [Snipping](../desktop/snip.py) | Coordinates Spectacle, the selection overlay and clipboard ownership. |
+
+## Startup and session state
+
+Opening YRN again signals the running workspace before importing Qt. The workspace watches its request directory and checks for requests that arrived during startup. Horizon draws its first page with Qt and loads WebEngine on the first web navigation. The managed build prepares a small icon and checked Python caches before launch.
+
+The saved board holds up to six widgets. Minimizing a widget keeps its place on that board. When you switch layouts, omitted live sessions move to the sidebar and stay out of the saved layout. Undo restores the original layout, floating order and minimized state. Background sessions live only in the running workspace. Save your work before signing out or restarting YRN.
 
 ## Restoring a group
 
@@ -30,6 +37,8 @@ The keyboard regression uses four tabs on a 352 × 488 surface. It navigates to 
 The scripts in `tools/` are maintenance tools for the original laptop. The launcher and service identifiers remain compatible with its pre-existing installation under `/opt/ion-workspace`. The deployment helper expects the original autostart and application entries, a running user session and a matching systemd unit. The panel and scrolling helpers refer to the original layout and device IDs. Review those assumptions before adapting them.
 
 A clean clone contains no prior session archive or recovery data. Restore operations need the corresponding private backups from the machine that created them. Keep those files outside version control.
+
+For an existing managed install, `/usr/bin/python3 -B tools/deploy.py --next-login` checks the launchers, builds the package, keeps local Qt bindings and creates a private archive in `tools/backups/`. It atomically exchanges the installation with the staged directory and leaves the previous package under `~/.local/share/ion-workspace/previous-*`. The running workspace stays open. The next workspace start, including the next sign-in, uses the new build. This mode is useful when the terminal running the update is itself a YRN widget.
 
 The live setup also uses LayerShellQt, KDE GlobalAccel, KWin, Spectacle, the desktop portal, PipeWire and GStreamer. Dictation needs `arecord`, `whisper-cli` and a local model. Browser profiles, models, installed apps and sign-in credentials are separate from the repository.
 

@@ -1,12 +1,10 @@
 """Native Qt/KDE desktop with optional embedded Ion tabs."""
-import sys,os,ctypes,signal
+import sys,os
 from pathlib import Path
-from PyQt6 import sip
-from PyQt6.QtCore import Qt,QSize,QTimer
-from PyQt6.QtGui import QIcon,QFont
-from PyQt6.QtWidgets import QApplication
 
 def attach(surface,layer=1,keyboard=2):
+    import ctypes
+    from PyQt6 import sip
     # KDE LayerShellQt 6 on Wayland. These are the public Window API signatures
     # exported by Kubuntu's library, for which PyQt supplies no Python wrapper.
     lib=ctypes.CDLL('libLayerShellQtInterface.so.6')
@@ -27,6 +25,9 @@ def attach(surface,layer=1,keyboard=2):
 
 def handle_stop(app,surface):
     # A service stop must not be mistaken for Alt+F4 on the desktop layer.
+    import signal
+    from PyQt6 import sip
+    from PyQt6.QtCore import QTimer
     def stop():
         if not sip.isdeleted(surface):
             surface._service_stop=True
@@ -37,33 +38,97 @@ def handle_stop(app,surface):
     signal.signal(signal.SIGINT,schedule)
     signal.signal(signal.SIGTERM,schedule)
 
+def claim_instance(state,lock,controls):
+    """Start a fresh request queue or notify the owner of native.lock."""
+    import fcntl
+    # Keep the existing filenames for a running pre-update desktop. Serialize
+    # only this handoff so a new owner's cleanup cannot erase a concurrent
+    # launch. Release the directory lock before importing Qt.
+    gate=os.open(state,os.O_DIRECTORY|os.O_RDONLY)
+    try:
+        fcntl.flock(gate,fcntl.LOCK_EX)
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            (state/('controls' if controls else 'reveal')).touch()
+            return False
+        # A request left over after shutdown or a crash belongs to the old
+        # instance. In particular, never reveal Home on its behalf at login.
+        for name in ('controls','reveal'):
+            path=state/name
+            if path.is_file():path.unlink(missing_ok=True)
+        return True
+    finally:
+        os.close(gate)
+
+def watch_requests(app,surface,state,open_controls):
+    """Handle requests sent while this instance was starting and future launches."""
+    from PyQt6.QtCore import QTimer,QFileSystemWatcher,Qt
+    controls=state/'controls'
+    reveal=state/'reveal'
+    def process():
+        nonlocal open_controls
+        pending=controls.is_file()
+        requested=reveal.is_file()
+        if not (open_controls or pending or requested):return
+        if pending:controls.unlink(missing_ok=True)
+        if requested:reveal.unlink(missing_ok=True)
+        # show() alone leaves an ordinary window minimized. Preserve its
+        # previous maximized/fullscreen state and leave layer surfaces alone.
+        restored=not hasattr(surface,'_layer') and surface.isMinimized()
+        if restored:
+            surface.setWindowState(surface.windowState() & ~Qt.WindowState.WindowMinimized)
+            surface.show()
+        if open_controls or (pending and restored):
+            open_controls=False
+            surface.center.open_page()
+        elif pending:surface.center.toggle()
+        if requested:
+            surface.clean=False
+            surface.arrange()
+            if not restored:surface.show()
+            if not surface.links.reveal_home():
+                surface.toast('Workspace is on your desktop. Minimize other apps to see it.')
+    watcher=QFileSystemWatcher(app)
+    watcher.directoryChanged.connect(process)
+    if not watcher.addPath(str(state)):
+        timer=QTimer(app)
+        timer.timeout.connect(process)
+        timer.start(250)
+    QTimer.singleShot(0,process)
+
+def include_flatpak_apps(home):
+    # Gio caches the search path. The first installation can create this
+    # directory after the desktop has started.
+    dirs=(os.environ.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share').split(os.pathsep)
+    exports=str(home/'.local/share/flatpak/exports/share')
+    if exports not in dirs:
+        os.environ['XDG_DATA_DIRS']=os.pathsep.join([*dirs,exports])
+
 def main():
     live='--desktop' in sys.argv and '--test' not in sys.argv
-    if live:
-        os.environ['ION_LIVE']='1'
-        # Include per-user Flatpak launchers even before the next Plasma login.
-        dirs=(os.environ.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share').split(os.pathsep)
-        exports=Path.home()/'.local/share/flatpak/exports/share'
-        if exports.is_dir() and str(exports) not in dirs:
-            os.environ['XDG_DATA_DIRS']=os.pathsep.join([*dirs,str(exports)])
-    else:
-        os.environ.pop('ION_LIVE',None)
-        if '--window' not in sys.argv:sys.argv.append('--window')
-    from common import Api,backend,STYLE
-    from desktop import Desktop
-    import personal,tools_native,media_native,preferences
     if sys.platform!='linux' or os.geteuid()==0:
         raise SystemExit('Open the workspace from your regular Kubuntu desktop account.')
     os.umask(0o077)
-    import fcntl
     home=Path.home()
     state=home/'.local/state'/('ion' if live else 'ion-dev')
     state.mkdir(parents=True,exist_ok=True,mode=0o700)
-    lock=(state/'native.lock').open('a+b')
-    try:fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
-    except BlockingIOError:
-        (state/('controls' if '--controls' in sys.argv else 'reveal')).touch()
-        return 0
+    controls='--controls' in sys.argv
+    with (state/'native.lock').open('a+b') as lock:
+        if not claim_instance(state,lock,controls):return 0
+        return run_desktop(home,state,live,controls)
+
+def run_desktop(home,state,live,controls):
+    if live:
+        os.environ['ION_LIVE']='1'
+        include_flatpak_apps(home)
+    else:
+        os.environ.pop('ION_LIVE',None)
+        if '--window' not in sys.argv:sys.argv.append('--window')
+    from PyQt6 import sip
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QApplication
+    from common import Api,backend,STYLE
+    from desktop import Desktop
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app=QApplication(sys.argv)
     app.setApplicationName('Workspace');app.setDesktopFileName('ion-workspace')
@@ -76,7 +141,10 @@ def main():
     if app.platformName().startswith('wayland') and '--window' not in sys.argv:
         try:attach(surface)
         except (OSError,RuntimeError,AttributeError) as exc:print(str(exc),file=sys.stderr)
-    surface.show()
+    if '--window' in sys.argv:
+        surface.setWindowFlags(Qt.WindowType.Window)
+        surface.showMaximized()
+    else:surface.show()
     if live and hasattr(surface,'_layer'):
         from controls import register_shortcut
         try:
@@ -85,18 +153,9 @@ def main():
         except (OSError,RuntimeError,AttributeError) as exc:
             surface.center.setParent(surface)
             print('Using desktop controls:',exc,file=sys.stderr)
-    if '--controls' in sys.argv:QTimer.singleShot(350,surface.center.open_page)
-    if '--window' in sys.argv:surface.setWindowFlags(Qt.WindowType.Window);surface.showMaximized()
     app.aboutToQuit.connect(api.save)
     backend.listen_alerts()
-    def reveal():
-        if (state/'controls').is_file():
-            (state/'controls').unlink(missing_ok=True)
-            surface.center.toggle()
-        if (state/'reveal').is_file():
-            (state/'reveal').unlink(missing_ok=True);surface.clean=False;surface.arrange();surface.show()
-            surface.toast('Workspace is on your desktop. Minimize other apps to see it.')
-    timer=QTimer(app);timer.timeout.connect(reveal);timer.start(1200)
+    watch_requests(app,surface,state,controls)
     handle_stop(app,surface)
     result=app.exec()
     # Destroy Qt objects and any embedded KParts while the application and

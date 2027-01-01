@@ -1,5 +1,5 @@
 from pathlib import Path
-import sys,time,os
+import sys,os
 from unittest.mock import patch
 from threading import Thread
 sys.path.insert(0,str(Path('desktop').resolve()))
@@ -136,15 +136,21 @@ w.hide();QTest.qWait(90);assert not w.timer.isActive()
 w.close()
 print('PASS canonical app keys, process fallback, no double counting and clean widget shutdown')
 reset()
-with patch.object(m,'_get_profile',return_value={}):
+with patch.object(m,'Path',sandbox), patch.object(m,'_get_profile',return_value={}), \
+        patch.object(m.time,'monotonic',return_value=200) as clock:
+    # Concurrent readers must share one complete, fresh sample even on a
+    # machine without sensors or access to the host's /proc and /sys.
+    set_file('/proc/meminfo','MemTotal:  4000 kB\nMemAvailable:  1000 kB\n')
+    set_file('/proc/stat','cpu  0 0 0 1000 0 0 0 0')
+    set_file('/sys/class/drm/card2/device/gpu_busy_percent','33')
     m.metrics()
-    time.sleep(.9)
+    set_file('/proc/stat','cpu  20 0 0 1080 0 0 0 0')
+    clock.return_value=201
     result=[]
     jobs=[Thread(target=lambda:result.append(m.metrics())) for i in range(4)]
     for j in jobs:j.start()
     for j in jobs:j.join()
     assert len(result)==4
     assert all(v==result[0] for v in result)
-    for key in ('cpu','ram','gpu'):
-        if key in result[0]:assert 0<=result[0][key]<=100
-    print('PASS four simultaneous read-only snapshots of laptop sensor data, present readings:', sorted(k for k in result[0] if result[0][k] is not None))
+    assert [result[0][key] for key in ('cpu','ram','gpu')]==[20,75,33]
+    print('PASS four simultaneous readers share the expected CPU, memory and GPU readings')

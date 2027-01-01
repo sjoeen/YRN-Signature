@@ -258,7 +258,7 @@ def applications():
     from gi.repository import Gio
     return sorted([(app.get_id(),app.get_display_name(),app.get_icon().to_string() if app.get_icon() else '')
                    for app in Gio.AppInfo.get_all() if app.should_show() and app.get_id()
-                   and app.get_id()!='ion-workspace.desktop'],key=lambda a:a[1].casefold())
+                   and app.get_id()!='ion-workspace.desktop'],key=lambda a:(a[1].casefold(),a[0]))
 
 
 def settings_status(page):
@@ -340,7 +340,11 @@ def act(action,value=None):
         return app.launch([],None)
     if action=='launch':
         from gi.repository import Gio
-        entry=Gio.DesktopAppInfo.new(value)
+        try:
+            entry=Gio.DesktopAppInfo.new(value)
+        except TypeError:
+            # PyGObject raises on a NULL result if the launcher was removed.
+            entry=None
         if not entry or not entry.should_show():
             raise ValueError('App is no longer available')
         return entry.launch([],None)

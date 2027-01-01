@@ -10,6 +10,8 @@ Choosing Brave for search changes where queries go. The built-in tabs use Qt Web
 
 ## Volume and display
 
+At sign-in, brightness shortcuts wait up to two seconds for PowerDevil to become available. Each press sends one request once the service is ready. Running `/usr/bin/python3 -B tools/quiet_levels.py apply` updates an older managed launcher and keeps its original backup. Check the four shortcuts with `/usr/bin/python3 -B tools/quiet_levels.py status`.
+
 **Red Light** follows the original color temperatures through 60% (2,000 K). Each step from 61% through 100% lowers the target by 25 K, reaching 1,000 K. The slider reads back the target from KWin. Changes to other hardware levels also appear in open control panels. The power menu lists the modes available on the current machine.
 
 

@@ -18,19 +18,20 @@ def stories(host,name):
     group=host.groups.get(name,())
     items=[Story(' '.join(w['title'].split()),w['app'],host.links.icon(w),w['active'],wid=w['id']) for w in group]
     current=host.full or host.current
-    for key in host.board:
+    for key in host.all_widgets:
         if key.partition('#')[0]!=name or key not in host.tiles:continue
         body=host.tiles[key].body
         icon=host.api.icon(name)
+        prefix='Minimized  ·  ' if key in host.minimized else ''
         if name=='Browser' and isinstance(getattr(body,'tabs',None),QTabBar) and hasattr(body,'stack'):
             for i in range(body.tabs.count()):
                 thumb=body.tabs.tabIcon(i)
                 page=body.stack.widget(i)
                 if page is None:continue
-                items.append(Story(body.tabs.tabText(i).replace('&&','&') or 'New tab','Horizon',
+                items.append(Story(prefix+(body.tabs.tabText(i).replace('&&','&') or 'New tab'),'Horizon',
                                    icon if thumb.isNull() else thumb,key==current and i==body.tabs.currentIndex(),key=key,page=page))
         else:
-            items.append(Story(key.replace('#','  '),'Widget',icon,key==current,key=key,page=body))
+            items.append(Story(prefix+key.replace('#','  '),'Widget',icon,key==current,key=key,page=body))
     return items
 
 def present(host,item):
@@ -42,7 +43,7 @@ def present(host,item):
     if body is not item.page:
         if not hasattr(body,'stack'):return
         i=body.stack.indexOf(item.page)
-        if i<0:return
+        if i<0 or not host.resume_parked(item.key):return
         body.tabs.setCurrentIndex(i)
     host.switch_to(item.key)
     if not sip.isdeleted(item.page) and body is not item.page:
@@ -54,7 +55,7 @@ def paint_button(button):
     key=button.name
     group=host.groups.get(key,[])
     is_app=button.app_button
-    keys=[k for k in host.board if k.partition('#')[0]==key]
+    keys=[k for k in host.all_widgets if k.partition('#')[0]==key]
     count=len(group)
     for k in keys:
         body=getattr(host.tiles.get(k),'body',None)

@@ -1066,9 +1066,6 @@ class Tasks(Collection):
         self.content()
         quick=row(self.base,4)
         self.quick=entry('Add a task…');self.quick.returnPressed.connect(self.quickAdd)
-        # Keep unsubmitted text in this session across desktop layout switches.
-        self.quick.setText(getattr(api,'taskDraft'+instance,''))
-        self.quick.textChanged.connect(lambda text:setattr(api,'taskDraft'+instance,text))
         quick.addWidget(self.quick,1)
         self.go=Button('+',self.quickAdd,'Add task',h=33,w=35);quick.addWidget(self.go)
         self.render()

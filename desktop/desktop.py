@@ -12,7 +12,7 @@ class IconButton(QAbstractButton):
     def __init__(self,host,name,tip,action,pin=False):
         super().__init__(host.rail)
         self.host,self.name,self.action,self.pin=host,name,action,pin
-        self.app_button=pin or name in host.unpinned or name.startswith("@")
+        self.app_button=pin or name in host.unpinned or name.startswith("@") or name=='Performance'
         self.setAccessibleName(tip);self.setToolTip(tip)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -99,7 +99,7 @@ class Header(QWidget):
         title.setStyleSheet('font-size:16px;font-weight:600' if dialog else 'font-size:12px;color:#e7dcf6;')
         for w in (icon,title):w.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         bar.addWidget(icon);bar.addWidget(title,1)
-        self.emblem=icon;self.caption=title;self.dupe=None
+        self.emblem=icon;self.caption=title;self.dupe=None;self.terminal_menu=None
         actions=[]
         if linked:
             actions.append(('tile','Fit this window',lambda:host.links.fit(parent.body)))
@@ -108,19 +108,32 @@ class Header(QWidget):
             duplicate.setCursor(Qt.CursorShape.PointingHandCursor)
             bar.addWidget(duplicate);self.dupe=duplicate
             actions.append(('settings','Widget settings',lambda:host.settings(base,name)))
+            actions.append(('minimize','Minimize',lambda:host.minimize(name)))
         actions.append(('expand','Maximize or restore',self.zoom))
         actions.append(('close','Detach workspace' if linked else 'Close',host.close_panel if dialog else lambda:host.remove(name)))
         self.actions=Capsule(host.api,actions)
         bar.addWidget(self.actions)
     def resizeEvent(self,e):
-        w=self.width()-(32 if not self.dialog and kind(self.name)=='Terminal' else 0)
-        self.caption.setVisible(w>=max(225,190+self.caption.fontMetrics().horizontalAdvance(self.caption.text())))
-        self.emblem.setVisible(w>=185)
-        if self.dupe:self.dupe.setVisible(w>=158)
-        self.layout().setContentsMargins(2 if w<158 else 11,1,2 if w<158 else 6,1)
-        for button in self.actions.findChildren(QToolButton):
-            width=trim((w-16)//3,18,28)
-            if button.width()!=width:button.setFixedWidth(width)
+        # Leave room for the Terminal menu and keep all window controls reachable.
+        w=self.width()
+        if self.terminal_menu:
+            self.terminal_menu.setVisible(w>=129)
+            if w>=129:w-=self.terminal_menu.width()+self.layout().spacing()
+        buttons=self.actions.findChildren(QToolButton)
+        count=len(buttons)
+        needed=17+28*count+4*(count-1)+2+(32 if self.dupe else 0)
+        self.caption.setVisible(w>=needed+26+self.caption.fontMetrics().horizontalAdvance(self.caption.text()))
+        self.emblem.setVisible(w>=needed+21)
+        if self.dupe:self.dupe.setVisible(w>=needed)
+        self.layout().setContentsMargins(2 if w<needed else 11,1,2 if w<needed else 6,1)
+        gap=4 if w>=94 else 1
+        self.actions.layout().setSpacing(gap)
+        width=trim((w-6-gap*(count-1))//count,9,28)
+        for button in buttons:
+            if button.width()!=width:
+                button.setFixedWidth(width)
+                size=min(width-2,16)
+                button.setIconSize(QSize(size,size))
         super().resizeEvent(e)
     def zoom(self):
         if self.dialog:self.host.zoom_panel()
@@ -137,7 +150,9 @@ class Header(QWidget):
         if self.dialog:self.zoom()
     def mousePressEvent(self,e):
         if e.button()==Qt.MouseButton.MiddleButton and not self.dialog:
-            self.host.remove(self.name);return
+            # Buttons can pass ignored middle presses up to the title bar.
+            if self.childAt(e.position().toPoint()) is None:self.host.remove(self.name)
+            e.accept();return
         if e.button()!=Qt.MouseButton.LeftButton:return
         if not self.dialog:self.host.current=self.name
         self.pos0=e.globalPosition().toPoint();self.xy=self.container.pos()
@@ -211,7 +226,7 @@ class Grip(QWidget):
             v=self.orig.copy()
             if 'x' in self.edge:v[self.idx]+=d.x()/max(w,1)
             if 'y' in self.edge:v[-1]+=d.y()/max(t,1)
-            h.splits[str(len(h.board))]=h.norm(v);h.arrange();return
+            h.splits[str(len(h.layout_board))]=h.norm(v);h.arrange();return
         r=QRect(self.orig);k=self.edge
         if 'l'in k:r.setLeft(trim(r.left()+d.x(),0,r.right()-263))
         if 't'in k:r.setTop(trim(r.top()+d.y(),0,r.bottom()-162))
@@ -240,10 +255,13 @@ class Tile(QFrame):
             self.body=Focus(h.api)
         elif name in INBOX:self.body=h.inbox(name)
         else:
-            import personal,media_native,tools_native
-            module=personal if name in ['Browser','Notes','Calendar','Tasks'] else media_native if name in ('Spotify','J.A.R.V.I.S') else tools_native
+            if name in ('Notes','Calendar'):import personal as module
+            elif name in ('Spotify','J.A.R.V.I.S'):import media_native as module
+            else:import tools_native as module
             self.body=module.create(name,h.api)
-            if name=='Terminal' and hasattr(self.body,'mount_header'):self.body.mount_header(self.head)
+            if name=='Terminal' and hasattr(self.body,'mount_header'):
+                self.body.mount_header(self.head)
+                self.head.terminal_menu=self.body.actions
         self.body.setMinimumSize(0,0);lay.addWidget(self.body,1)
         self.grips=[Grip(self,h,k) for k in ('l','r','t','b','rb')]
     def resizeEvent(self,e):self.edges()
@@ -267,6 +285,9 @@ class Desktop(Workspace,Panels,QWidget):
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint|Qt.WindowType.WindowStaysOnBottomHint|Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.board=saved_board(api.get('board',START))
+        self.minimized=set()
+        # Live sessions omitted by a layout keep their original floating bounds in memory.
+        self.parked={}
         self.pins=clean(api.get('pins',PINS),APPS,14)
         self.splits=api.get('splits',{});self.bounds=api.get('bounds',{})
         self.free=bool(api.get('free',False));self.clean=bool(api.get('cleanStartup',False))
@@ -367,7 +388,7 @@ class Desktop(Workspace,Panels,QWidget):
         p=QPainter(self);r=self.rect()
         if self.api.get('plain',False):p.fillRect(r,QColor('#352b4e'));return
         g=QRadialGradient(QPointF(25,20),self.width()*1.22);g.setColorAt(0,QColor('#4b4162'));g.setColorAt(1,QColor('#1a1628'));p.fillRect(r,g)
-        if self.clean or not self.board or self.free:
+        if self.clean or not self.layout_board or self.free:
             g=QLinearGradient(0,0,0,r.height());g.setColorAt(0,QColor('#1c1931'));g.setColorAt(.6,QColor('#70528b'));g.setColorAt(.79,QColor('#b193c5'));g.setColorAt(1,QColor('#403451'));p.fillRect(r,g)
             p.setRenderHint(QPainter.RenderHint.Antialiasing);p.setPen(Qt.PenStyle.NoPen)
             for i in range(130):
@@ -432,10 +453,19 @@ class Desktop(Workspace,Panels,QWidget):
     def resizeEvent(self,e):
         self.resize_workspace()
         if self.panel:self.place_panel()
+        if getattr(self,'layoutFeedback',None):self.layoutFeedback.place()
+        if self.status.isVisible():self.place_status()
         if not self.center.shell and self.center.isVisible():self.center.setGeometry(self.rect())
+    def place_status(self):
+        self.status.setMaximumWidth(max(180,self.width()-80))
+        feedback=getattr(self,'layoutFeedback',None)
+        bottom=feedback.y()-10 if feedback and feedback.isVisible() else self.height()-24
+        self.status.adjustSize();self.status.move((self.width()-self.status.width())//2,bottom-self.status.height())
     def toast(self,msg):
-        self.status.setText(str(msg)[:174]);self.status.setMaximumWidth(max(180,self.width()-80));self.status.setWordWrap(True)
-        self.status.adjustSize();self.status.move((self.width()-self.status.width())//2,self.height()-self.status.height()-24)
+        self.status.setText(str(msg)[:174]);self.status.setWordWrap(True)
+        feedback=getattr(self,'layoutFeedback',None)
+        if feedback and feedback.isVisible():feedback.timer.start()
+        self.place_status()
         self.status.raise_();self.status.show();self.timer.start(3300)
     def persist(self):
         self.api.set('board',saved_board(self.board))
@@ -453,9 +483,15 @@ class Desktop(Workspace,Panels,QWidget):
         fx._fadeAnim.finished.connect(ghost.deleteLater)
 
     def reconcile(self):
-        if self.current not in self.board:self.current=self.board[-1] if self.board else ''
+        for key in self.board:self.parked.pop(key,None)
+        self.minimized.intersection_update(self.all_widgets)
+        self.minimized.update(self.parked)
+        layout=self.layout_board
+        if self.current not in layout:self.current=layout[-1] if layout else ''
         for n in list(self.tiles):
-            if n not in self.board:
+            if n in self.parked:
+                self.tiles[n].hide()
+            elif n not in self.board:
                 w=self.tiles.pop(n)
                 if n in self.linked:
                     w.body.release();self.linked.pop(n,None);self.bounds.pop(n,None)
@@ -466,10 +502,65 @@ class Desktop(Workspace,Panels,QWidget):
             if n not in self.tiles:self.tiles[n]=Tile(self,n)
         self.window_list()
         self.arrange(True);self.persist()
+    @property
+    def all_widgets(self):
+        return self.board+list(self.parked)
+    @property
+    def layout_board(self):
+        # Retain the actual widgets, their state and their places in the saved board.
+        return [key for key in self.board if key not in self.minimized]
+    def resume_parked(self,key):
+        if key not in self.parked:return True
+        if len(self.board)>=6:
+            self.toast('Six widgets are open. Close one to restore this session.')
+            return False
+        bounds=self.parked.pop(key)
+        if bounds is not None:self.bounds[key]=bounds
+        self.board.append(key)
+        self.persist()
+        return True
+    def minimize(self,key):
+        if key in self.linked or key in self.minimized:return
+        self._leave_tile(key,closing=False)
+    def remove(self,name):
+        self._leave_tile(name,closing=True)
+    def _leave_tile(self,key,*,closing):
+        if key not in self.tiles:return
+        if key in self.parked:
+            if closing:
+                del self.parked[key]
+                self.reconcile()
+            return
+        if key not in self.board:return
+        tile=self.tiles[key]
+        focused=self.focusWidget()
+        transfer=focused is tile or tile.isAncestorOf(focused)
+        if closing:self.board.remove(key)
+        else:self.minimized.add(key)
+        if self.full==key:self.full=''
+        if self.current==key:
+            # Raising a floating widget changes Qt's stacking order, not the board order.
+            remaining=self.layout_board
+            self.current=next((w.name for w in reversed(self.area.children())
+                               if isinstance(w,Tile) and w.name in remaining and
+                               self.tiles.get(w.name) is w),'')
+        if closing:self.reconcile()
+        else:self.arrange(True)
+        # Qt's default tab order can move focus to a button on a covered tile.
+        # Leave an editor elsewhere alone when closing by middle-click or a link event.
+        if not transfer:return
+        self.focus_current()
+    def focus_current(self):
+        target=self.tiles.get(self.current)
+        if target and target.isVisible():
+            child=target.body.focusWidget()
+            (child if child and child.isVisible() and child.isEnabled() else target.body).setFocus()
+        else:
+            next((b for b in self.buttons if b.name=='Apps' and b.isVisible()),self.area).setFocus()
     def divisions(self):
-        n=len(self.board);return self.norm(self.splits.get(str(n),[1/3,2/3,.5] if n>=5 else [.5,.5]))
+        n=len(self.layout_board);return self.norm(self.splits.get(str(n),[1/3,2/3,.5] if n>=5 else [.5,.5]))
     def norm(self,values):
-        w=self.area.width();h=self.area.height();cols=3 if len(self.board)>=5 else 2
+        w=self.area.width();h=self.area.height();cols=3 if len(self.layout_board)>=5 else 2
         x=min(272/max(w,1),1/cols);y=min(171/max(h,1),.5)
         v=list(values)
         if len(v)!=cols:v=[1/3,2/3,.5] if cols==3 else [.5,.5]
@@ -478,11 +569,11 @@ class Desktop(Workspace,Panels,QWidget):
         else:v[0]=trim(v[0],x,1-x)
         return v
     def balance(self,axis='xy'):
-        old=self.divisions();self.splits.pop(str(len(self.board)),None)
+        old=self.divisions();self.splits.pop(str(len(self.layout_board)),None)
         new=self.divisions()
         if axis=='x':new[-1]=old[-1]
         if axis=='y':new[:-1]=old[:-1]
-        self.splits[str(len(self.board))]=new;self.arrange(True);self.persist()
+        self.splits[str(len(self.layout_board))]=new;self.arrange(True);self.persist()
     def capture(self):
         a=self.area
         for n,t in self.tiles.items():
@@ -495,7 +586,8 @@ class Desktop(Workspace,Panels,QWidget):
         self.free=flag;self.full='';self.arrange();self.persist()
     def arrange(self,animated=False):
         if not hasattr(self,'area'):return
-        n=len(self.board);w=self.area.width();h=self.area.height();v=self.divisions()
+        layout=self.layout_board
+        n=len(layout);w=self.area.width();h=self.area.height();v=self.divisions()
         self.shelf.dismiss();self.deskTime.place();self.place_rail();self.update()
         cols=3 if n>=5 else 2; rows=1 if n<3 else 2
         xs=[0]+[round(w*x) for x in v[:-1]]+[w];ys=[0,round(h*v[-1]),h] if rows==2 else [0,h]
@@ -512,7 +604,7 @@ class Desktop(Workspace,Panels,QWidget):
         for i,name in enumerate(self.board):
             tile=self.tiles[name]
             entering=tile.isHidden() or not getattr(tile,'positioned',False)
-            show=not self.clean and (not self.full or self.full==name)
+            show=name not in self.minimized and not self.clean and (not self.full or self.full==name)
             if name in self.linked and tile.isVisible()!=show:
                 if show:self.links.release_parked([tile.body.wid])
                 else:self.links.park(tile.body.wid)
@@ -526,6 +618,7 @@ class Desktop(Workspace,Panels,QWidget):
                 r=QRect(trim(round(xx*w),0,w-width),trim(round(yy*h),0,h-height),width,height)
             elif n==1:r=self.area.rect()
             else:
+                i=layout.index(name)
                 if span and i==0:col=rr=0;bottom=h
                 else:
                     rr,col=divmod(i-1,cols-1) if span else divmod(i,cols)
@@ -544,9 +637,16 @@ class Desktop(Workspace,Panels,QWidget):
             tile.edges()
         for g,(_,__,r) in zip(self.dividers,spaces):g.setGeometry(r);g.show();g.raise_()
     def open(self,name,tile=False):
-        self.close_panel()
         if name not in APPS:return
-        if name in DIRECT and (name not in TILES or not (tile or self.pair)):
+        hidden=next((k for k in self.all_widgets if kind(k)==name and k in self.minimized),None)
+        if hidden and not self.resume_parked(hidden):
+            self.pair=False;self.place_rail();return
+        self.close_panel()
+        if hidden:
+            if not (tile or self.pair):return self.switch_to(hidden)
+            self.minimized.remove(hidden)
+            name=hidden
+        elif name in DIRECT and (name not in TILES or not (tile or self.pair)):
             self.pair=False;self.api.direct(name);self.place_rail();return
         tile=tile or self.pair
         if name not in self.board:
@@ -575,6 +675,8 @@ class Desktop(Workspace,Panels,QWidget):
         self.pair=not self.pair;self.place_rail()
         if self.pair:self.toast('Choose an app to tile')
     def expand(self,name):
+        if not self.resume_parked(name):return
+        self.minimized.discard(name)
         self.current=name;self.full='' if self.full==name else name
         self.arrange(True)
     def tile_at(self,g):
@@ -586,12 +688,8 @@ class Desktop(Workspace,Panels,QWidget):
     def swap(self,a,b):
         i,j=self.board.index(a),self.board.index(b);self.board[i],self.board[j]=b,a
         self.arrange(True);self.persist()
-    def remove(self,name):
-        if name in self.board:self.board.remove(name)
-        if self.current==name:self.current=self.board[-1] if self.board else ''
-        self.full='';self.reconcile()
     def dismiss_all(self):
-        self.board=[];self.full='';self.clean=False;self.close_panel();self.reconcile()
+        self.board=[];self.parked.clear();self.full='';self.clean=False;self.close_panel();self.reconcile()
     def hide_tiles(self):
         self.close_panel();self.clean=not self.clean;self.arrange(True)
     def closeEvent(self,e):

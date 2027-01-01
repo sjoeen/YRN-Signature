@@ -1,0 +1,331 @@
+"""Exercise both Apps entry points with a private Gio catalogue and no launches."""
+import os
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'desktop'))
+
+with tempfile.TemporaryDirectory() as tmp:
+    home = Path(tmp)
+    os.environ.update(
+        HOME=tmp, XDG_RUNTIME_DIR=tmp, XDG_CURRENT_DESKTOP='KDE',
+        XDG_DATA_HOME=str(home / 'user'), XDG_DATA_DIRS=str(home / 'vendor'),
+        XDG_CONFIG_HOME=str(home / 'config'), XDG_CACHE_HOME=str(home / 'cache'),
+        QT_QPA_PLATFORM='offscreen', DBUS_SESSION_BUS_ADDRESS='unix:path=/nonexistent',
+        DBUS_SYSTEM_BUS_ADDRESS='unix:path=/nonexistent')
+    os.environ.pop('ION_LIVE', None)
+    from ion_native import include_flatpak_apps
+    exports = home / '.local/share/flatpak/exports/share'
+    include_flatpak_apps(home)
+    include_flatpak_apps(home)
+    assert os.environ['XDG_DATA_DIRS'].split(os.pathsep) == [str(home / 'vendor'), str(exports)]
+    assert not exports.exists()
+
+    from gi.repository import Gio
+    from PyQt6.QtCore import QEvent, QPoint, QRect, Qt
+    from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication, QAbstractButton, QLineEdit, QListWidget, QStyleOptionViewItem
+    from common import APPS, Api, STYLE, backend
+    from desktop import Desktop
+
+    assert backend.DEV, 'Run with --test'
+    app = QApplication(['Launcher test'])
+    app.setStyle('Fusion')
+    app.setStyleSheet(STYLE)
+    icon = home / 'custom.png'
+    sample = QPixmap(16, 16)
+    sample.fill(QColor('#81c476'))
+    assert sample.save(str(icon))
+
+    def entry(uid, name, extra='', origin='user'):
+        directory = home / origin / 'applications'
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / uid).write_text(
+            f'[Desktop Entry]\nType=Application\nName={name}\nExec=/usr/bin/true\n{extra}\n')
+
+    # A per-user override wins by ID. Entries sharing only a label stay distinct.
+    entry('one.desktop', 'Superseded', origin='vendor')
+    entry('one.desktop', 'Edit & Draw', f'Icon={icon}')
+    entry('two.desktop', 'Twin')
+    entry('three.desktop', 'Twin', origin='vendor')
+    entry('calendar.desktop', 'Calendar')
+    entry('hidden.desktop', 'Not in menus', 'NoDisplay=true')
+    entry('ion-workspace.desktop', 'Workspace')
+    catalog = backend.rpc('installedApps', {})
+    assert [(uid, name) for uid, name, _ in catalog] == [
+        ('calendar.desktop', 'Calendar'), ('one.desktop', 'Edit & Draw'),
+        ('three.desktop', 'Twin'), ('two.desktop', 'Twin')], catalog
+    # A change in Gio enumeration order must not change which Twin Enter opens.
+    with patch.object(Gio.AppInfo, 'get_all', return_value=Gio.AppInfo.get_all()[::-1]):
+        assert backend.rpc('installedApps', {}) == catalog
+
+    pending, actions = [], []
+
+    def rpc(method, data, callback=None):
+        if method == 'installedApps':
+            pending.append(callback)
+        elif method == 'systemAction':
+            actions.append(data)
+
+    api = Api(home)
+    api.data = dict(board=[], motion=False)
+    api.rpc = rpc
+    host = Desktop(api)
+    host.resize(1150, 740)
+    host.show()
+    host.activateWindow()
+    QTest.qWait(20)
+
+    def open_apps(keyboard=False):
+        if keyboard:
+            QTest.keyClick(host, Qt.Key.Key_K, Qt.KeyboardModifier.ControlModifier)
+        else:
+            button = next(b for b in host.buttons if b.name == 'Apps')
+            QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        app.processEvents()
+        field = host.panel.findChild(QLineEdit)
+        assert field.hasFocus() and len(pending) == 1
+        return field, pending.pop()
+
+    def rows(kind):
+        result = {}
+        for view in host.panel.findChildren(QListWidget):
+            if not view.isVisible():
+                continue
+            for i in range(view.count()):
+                item = view.item(i)
+                data = item.data(Qt.ItemDataRole.UserRole)
+                if not item.isHidden() and data and data[0] == kind:
+                    assert data[1] not in result, data
+                    result[data[1]] = item
+        return result
+
+    def click(item):
+        view = item.listWidget()
+        view.scrollToItem(item)
+        app.processEvents()
+        point = view.visualItemRect(item).center()
+        assert view.viewport().rect().contains(point) and view.itemAt(point) is item
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
+        app.processEvents()
+
+    def control(name):
+        return next(b for b in host.panel.findChildren(QAbstractButton)
+                    if b.accessibleName() == name and b.isVisible())
+
+    def onscreen(kind):
+        return {uid for uid, item in rows(kind).items()
+                if item.listWidget().viewport().rect().contains(item.listWidget().visualItemRect(item).center())}
+
+    # A short final entry with a 16px icon must not shrink every other item.
+    # The last item still affects Qt's uniform sizing when filtered out.
+    with patch.dict(api.icons, {next(reversed(APPS)): QIcon(str(icon))}):
+        field, ready = open_apps()
+    ready([('calendar.desktop', 'Calendar', ''), ('zig.desktop', 'Zig', str(icon))], '')
+    for item in (rows('workspace')[next(reversed(APPS))], rows('launch')['zig.desktop']):
+        view = item.listWidget()
+        option = QStyleOptionViewItem()
+        option.decorationSize = view.iconSize()
+        view.itemDelegate().initStyleOption(option, view.indexFromItem(item))
+        assert option.decorationSize == view.iconSize()
+    for query in ('', 'Calendar'):
+        field.setText(query)
+        app.processEvents()
+        for kind, uid in [('workspace', 'Calendar'), ('launch', 'calendar.desktop')]:
+            item = rows(kind)[uid]
+            view = item.listWidget()
+            rect = view.visualItemRect(item)
+            metrics = view.fontMetrics()
+            assert rect.width() >= metrics.horizontalAdvance(item.text()) + 8, (kind, rect)
+            assert rect.height() >= view.iconSize().height() + metrics.height() + 10, (kind, rect)
+            if query:
+                assert view.viewport().rect().contains(rect)
+    QTest.keyClick(field, Qt.Key.Key_Escape)
+
+    # A light system theme can supply dark symbols even without a "-symbolic"
+    # suffix. Only their presentation in the installed row should change.
+    theme = QIcon.themeName()
+    field, ready = open_apps()
+    entries = []
+    for name, colour in [('symbol', '#232629'), ('blue', '#102045'), ('bright', '#fcfcfc')]:
+        path = home / (name + '.png')
+        sample.fill(Qt.GlobalColor.transparent)
+        with QPainter(sample) as painter:
+            painter.fillRect(4, 4, 8, 8, QColor(colour))
+        assert sample.save(str(path))
+        entries.append((name + '.desktop', name, str(path)))
+    ready(entries, '')
+    app.processEvents()
+    installed = rows('launch')
+    assert set(installed) == {entry[0] for entry in entries}
+    for uid, item in installed.items():
+        view = item.listWidget()
+        option = QStyleOptionViewItem()
+        option.decorationSize = view.iconSize()
+        view.itemDelegate().initStyleOption(option, view.indexFromItem(item))
+        original = item.icon().pixmap(16, 16).toImage()
+        shown = option.icon.pixmap(16, 16).toImage()
+        if uid == 'symbol.desktop':
+            assert original.pixelColor(8, 8) == QColor('#232629')
+            assert shown.pixelColor(8, 8).lightness() > 200
+            assert shown.pixelColor(0, 0).alpha() == 0
+        else:
+            assert shown == original
+    assert QIcon.themeName() == theme
+    QTest.keyClick(field, Qt.Key.Key_Escape)
+
+    field, late = open_apps()
+    field.setText('Not in menus')
+    QTest.keyClick(field, Qt.Key.Key_Return)
+    assert host.panel and not actions and not host.board
+    QTest.keyClick(field, Qt.Key.Key_Escape)
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not host.panel
+
+    field, ready = open_apps(keyboard=True)
+    field.setText('  EDIt & drAw  ')
+    ready(catalog, '')
+    late([('stale.desktop', 'Edit & Draw', '')], '')
+    app.processEvents()
+    assert list(rows('launch')) == ['one.desktop']
+    item = rows('launch')['one.desktop']
+    assert item.text() == 'Edit & Draw'
+    assert item.icon().pixmap(16, 16).toImage().pixelColor(8, 8) == QColor('#81c476')
+    QTest.keyClick(field, Qt.Key.Key_Return)
+    assert not host.panel and actions == [dict(action='launch', value='one.desktop')]
+
+    host.pair = True
+    field, ready = open_apps()
+    ready(catalog, '')
+    field.setText('Twin')
+    assert set(rows('launch')) == {'two.desktop', 'three.desktop'}
+    click(rows('launch')['three.desktop'])
+    assert not host.panel and not host.pair and not host.board
+    assert actions[1:] == [dict(action='launch', value='three.desktop')]
+
+    field, ready = open_apps()
+    ready(catalog, '')
+    field.setText('Calendar')
+    assert 'Calendar' in rows('workspace') and 'calendar.desktop' in rows('launch')
+    QTest.keyClick(field, Qt.Key.Key_Down)
+    assert rows('launch')['calendar.desktop'].isSelected()
+    QTest.keyClick(field, Qt.Key.Key_Up)
+    assert rows('workspace')['Calendar'].isSelected()
+    field.setText('No such app')
+    QTest.keyClick(field, Qt.Key.Key_Return)
+    assert host.panel and not host.board and len(actions) == 2
+    field.setText('Today')
+    click(rows('workspace')['Today'])
+    assert host.board == ['Today'] and len(actions) == 2
+
+    field, ready = open_apps()
+    ready(None, 'Catalogue unavailable')
+    field.setText('Focus')
+    assert not rows('launch') and 'Focus' in rows('workspace')
+    QTest.keyClick(field, Qt.Key.Key_Return)
+    assert not host.panel and 'Focus' in host.board and len(actions) == 2
+
+    field, ready = open_apps(keyboard=True)
+    ready(catalog, '')
+    zoom = control('Maximize or restore')
+
+    def check_fit():
+        app.processEvents()
+        assert host.rect().contains(host.panel.geometry())
+        more = control('More options')
+        assert field.isVisible() and zoom.isVisible() and more.isEnabled()
+        # Layouts moves to More on narrow panels. It must remain reachable exactly once.
+        commands = host.panel.findChildren(QAbstractButton) + more.menu().actions()
+        assert sum(c.isVisible() and c.text() == 'Layouts' for c in commands) == 1
+        for button in host.panel.findChildren(QAbstractButton):
+            if not button.isVisible():
+                continue
+            bounds = QRect(button.mapTo(host.panel, QPoint()), button.size())
+            assert host.panel.rect().contains(bounds), (button.accessibleName(), bounds)
+            if len(button.text()) > 2:
+                assert button.width() >= button.minimumSizeHint().width(), (button.text(), bounds)
+        assert onscreen('workspace') and onscreen('launch')
+
+    for size in [(275, 348), (320, 488), (352, 488), (500, 520), (1150, 740)]:
+        host.resize(*size)
+        check_fit()
+        before = host.panel.geometry()
+        QTest.mouseClick(zoom, Qt.MouseButton.LeftButton)
+        check_fit()
+        assert host.maxpanel and host.panel.width() >= before.width()
+        QTest.mouseClick(zoom, Qt.MouseButton.LeftButton)
+        check_fit()
+        assert not host.maxpanel and host.panel.geometry() == before
+
+    # Enter must dispatch the highlighted result, even with identical labels.
+    field.setFocus()
+    field.setText('Twin')
+    twins = list(rows('launch').items())
+    for key, index in [(Qt.Key.Key_Down, 1), (Qt.Key.Key_Up, 0), (Qt.Key.Key_Down, 1)]:
+        QTest.keyClick(field, key)
+        app.processEvents()
+        assert field.hasFocus() and twins[index][1].isSelected()
+    QTest.keyClick(field, Qt.Key.Key_Return)
+    assert not host.panel and actions[2:] == [dict(action='launch', value=twins[1][0])]
+
+    # Each row pages independently. Filtering must reveal a hit from the far end.
+    field, ready = open_apps()
+    QTest.mouseClick(control('Next workspace page'), Qt.MouseButton.LeftButton)
+    selected = next(uid for uid, item in rows('workspace').items() if item.isSelected())
+    ready([(f'demo{i}.desktop', f'Demo {i:02}', '') for i in range(53)], '')
+    app.processEvents()
+    assert selected in onscreen('workspace') and rows('workspace')[selected].isSelected()
+    QTest.mouseClick(control('Previous workspace page'), Qt.MouseButton.LeftButton)
+    app.processEvents()
+    first = {kind: onscreen(kind) for kind in ('workspace', 'launch')}
+    for kind, name, other in [('workspace', 'workspace', 'launch'), ('launch', 'installed apps', 'workspace')]:
+        QTest.mouseClick(control('Next ' + name + ' page'), Qt.MouseButton.LeftButton)
+        app.processEvents()
+        assert onscreen(kind) - first[kind] and onscreen(other) == first[other]
+        QTest.mouseClick(control('Previous ' + name + ' page'), Qt.MouseButton.LeftButton)
+        app.processEvents()
+        assert onscreen(kind) == first[kind]
+    # Returning from a partial last page should retrace each previous page.
+    pages=[]
+    forward=control('Next installed apps page')
+    while forward.isEnabled():
+        pages.append(onscreen('launch'))
+        QTest.mouseClick(forward, Qt.MouseButton.LeftButton)
+        app.processEvents()
+        assert pages[-1] != onscreen('launch') and len(pages)<53
+    assert 'demo52.desktop' in onscreen('launch')
+    for previous in reversed(pages):
+        QTest.mouseClick(control('Previous installed apps page'), Qt.MouseButton.LeftButton)
+        app.processEvents()
+        assert onscreen('launch') == previous
+    field.setFocus()
+    field.setText('Demo')
+    for _ in range(17):
+        QTest.keyClick(field, Qt.Key.Key_Down)
+    host.resize(352, 488)
+    QTest.qWait(10)
+    assert 'demo17.desktop' in onscreen('launch') and rows('launch')['demo17.desktop'].isSelected()
+    field.setText('Demo 49')
+    app.processEvents()
+    assert onscreen('launch') == {'demo49.desktop'}
+    click(rows('launch')['demo49.desktop'])
+    assert actions[3:] == [dict(action='launch', value='demo49.desktop')]
+
+    # Install the first per-user Flatpak while the workspace is running.
+    entry('late.desktop', 'Late Export', origin=exports)
+    for _ in range(100):
+        QTest.qWait(10)
+        refreshed = backend.rpc('installedApps', {})
+        if any(uid == 'late.desktop' for uid, _, _ in refreshed):
+            break
+    field, ready = open_apps()
+    ready(refreshed, '')
+    field.setText('Late Export')
+    assert list(rows('launch')) == ['late.desktop'], refreshed
+    QTest.keyClick(field, Qt.Key.Key_Return)
+    assert actions[4:] == [dict(action='launch', value='late.desktop')]
+    host.close()
+    print('PASS sidebar and Ctrl+K, Gio overrides, labels, icons, stale replies, errors, resize and keyboard launch')

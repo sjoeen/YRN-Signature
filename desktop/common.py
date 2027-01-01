@@ -211,6 +211,11 @@ class Api(QObject):
     def icon(self,name):
         if name not in self.icons:
             path=self.asset({'J.A.R.V.I.S':'media-reactor.png','workspace':'workspace.png'}.get(name,name+'.svg'))
+            # Deployments include a small rail icon to avoid decoding the full
+            # medallion on first paint. A checkout still uses the original.
+            if name=='workspace':
+                small=self.asset('workspace-128.png')
+                if Path(small).is_file():path=small
             self.icons[name]=QIcon(path) if Path(path).exists() else QIcon.fromTheme(name)
         return self.icons[name]
     def toast(self,msg):
