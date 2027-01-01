@@ -9,7 +9,7 @@ from html import escape
 from pathlib import Path
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QRectF, QPointF, QTimer, QProcess, QTemporaryDir
+from PyQt6.QtCore import Qt, QEvent, QRectF, QPointF, QTimer, QProcess, QTemporaryDir
 from PyQt6.QtGui import (QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPainterPath, QPen, QPixmap,
                          QLinearGradient, QRadialGradient, QConicalGradient, QPolygonF,
                          QTextCursor, QTextCharFormat, QTextBlockFormat)
@@ -548,6 +548,11 @@ class Spotify(QWidget):
     def playing(self):
         return self.data.get('available') and self.data.get('playing')
 
+    def on_screen(self):
+        # Qt keeps child widgets visible after a spontaneous hide on minimize.
+        # A late player reply must not resume polling, sampling or animation.
+        return self.isVisible() and not self.window().isMinimized()
+
     def preferences(self,key=None):
         if key in ('media.tempo','media.autoTempo'):
             self.set_tempo()
@@ -559,14 +564,27 @@ class Spotify(QWidget):
         if not self.clock.isActive() or key=='motion':self.last=time.monotonic()
         self.clock.stop()
         self.poll.stop()
-        if self.isVisible():
+        if self.on_screen():
             if self.playing():self.clock.start(34 if self.animate else 500)
             self.poll.start(2600 if self.data.get('available') else 6000)
         self.update()
 
-    def showEvent(self,e):
+    def resume_polling(self):
+        if self.poll.isActive() or not self.on_screen():return
         self.preferences()
         self.request()
+
+    def showEvent(self,e):
+        # A tile can be shown while its window is minimized. Qt may then
+        # deliver only a window state change when the workspace returns.
+        if self.window().isMinimized():self.window().installEventFilter(self)
+        else:self.resume_polling()
+
+    def eventFilter(self,window,e):
+        if e.type()==QEvent.Type.WindowStateChange and not window.isMinimized():
+            window.removeEventFilter(self)
+            self.resume_polling()
+        return False
 
     def hideEvent(self,e):
         self.poll.stop()
@@ -642,7 +660,7 @@ class Spotify(QWidget):
         auto=self.api.get('media.autoTempo',True)
         eligible=(self.trackkey and self.data.get('spotify') is True and not metadata and
                   not self.override and auto is True and '--test' not in sys.argv)
-        self.can_estimate=bool(eligible and self.playing() and self.isVisible()
+        self.can_estimate=bool(eligible and self.playing() and self.on_screen()
                                and not self.wave.drag and not self.pending)
         estimate,self.analyzing=self.probe.read(self.trackkey if eligible else None,
                                                 self.can_estimate,retry=retry and self.can_estimate)
@@ -674,7 +692,7 @@ class Spotify(QWidget):
         self.update()
 
     def advance_motion(self,now):
-        if self.playing() and self.animate and self.isVisible():
+        if self.playing() and self.animate and self.on_screen():
             dt=now-self.last
             self.elapsed+=dt
             self.phase=(self.phase+dt*360/self.lap)%360

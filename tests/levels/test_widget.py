@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from PyQt6.QtCore import QObject, QEvent, QPoint, Qt, pyqtSignal
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QAbstractButton, QDialog, QMenu, QSpinBox
+from PyQt6.QtWidgets import QApplication, QAbstractButton, QDialog, QMenu, QSpinBox, QWidget
 
 
 SOURCE = Path("outputs/ion-dev").resolve()
@@ -300,6 +300,89 @@ class SpotifyTests(unittest.TestCase):
         self.assertEqual(w.bpm, 120)  # Original track's manual override.
         self.advance_second()
         self.assertAlmostEqual(w.can_phase, 135)
+
+    def test_late_poll_while_workspace_minimized(self):
+        workspace = QWidget()
+        self.addCleanup(self.dispose, workspace)
+        w = self.media.Spotify(self.api)
+        w.setParent(workspace)
+        workspace.show()
+        self.app.processEvents()
+        song = track(bpm=None) | spotify_item()
+        with (patch.object(self.media, "sys", argv=["workspace"]),
+              patch.object(w.probe, "read", return_value=(None, False)) as read,
+              patch.object(self.api, "rpc") as rpc):
+            w.set_data(song)
+            self.assertTrue(read.call_args.args[1])
+            w.request()
+            reply = rpc.call_args.args[-1]
+            workspace.showMinimized()
+            self.app.processEvents()
+            self.assertTrue(workspace.isMinimized())
+            angles = w.phase, w.can_phase
+            self.now += 10
+            reply(song, "")
+            self.assertFalse(read.call_args.args[1])
+            self.api.set("snow", False)
+            self.assertFalse(w.poll.isActive())
+            self.assertFalse(w.clock.isActive())
+            self.now += 10
+            w.tick()
+            self.assertEqual((w.phase, w.can_phase), angles)
+
+            workspace.showNormal()
+            self.app.processEvents()
+            self.assertEqual(rpc.call_count, 2)
+            rpc.call_args.args[-1](song, "")
+            self.assertTrue(read.call_args.args[1])
+            self.assertTrue(w.poll.isActive())
+            self.assertTrue(w.clock.isActive())
+            self.assertEqual((w.phase, w.can_phase), angles)
+            self.now += 1
+            w.tick()
+            self.assertGreater(w.can_phase, angles[1])
+
+    def test_tile_revealed_while_minimized_waits_for_workspace_restore(self):
+        workspace = QWidget()
+        self.addCleanup(self.dispose, workspace)
+        w = self.media.Spotify(self.api)
+        w.setParent(workspace)
+        workspace.show()
+        self.app.processEvents()
+        with patch.object(self.api, "rpc") as rpc:
+            w.hide()
+            workspace.showMinimized()
+            self.app.processEvents()
+            # Alt+Tab to a fitted browser can reveal all tiles before Home returns.
+            w.show()
+            self.app.processEvents()
+            self.assertTrue(workspace.isMinimized())
+            rpc.assert_not_called()
+            self.assertFalse(w.pending)
+            self.assertFalse(w.poll.isActive())
+            self.assertFalse(w.clock.isActive())
+
+            workspace.showNormal()
+            self.app.processEvents()
+            rpc.assert_called_once()
+            self.assertEqual(rpc.call_args.args[:2], ("music", {"action": "status", "seconds": 0}))
+            rpc.call_args.args[-1](track(), "")
+            self.assertTrue(w.poll.isActive())
+            self.assertTrue(w.clock.isActive())
+
+    def test_workspace_first_shown_minimized_polls_on_restore(self):
+        workspace = QWidget()
+        self.addCleanup(self.dispose, workspace)
+        w = self.media.Spotify(self.api)
+        w.setParent(workspace)
+        with patch.object(self.api, "rpc") as rpc:
+            workspace.showMinimized()
+            self.app.processEvents()
+            rpc.assert_not_called()
+            workspace.showNormal()
+            self.app.processEvents()
+            rpc.assert_called_once()
+            self.assertTrue(w.poll.isActive())
 
     def test_invalid_tempo_never_reuses_previous_song(self):
         for bpm in (None, 0, -1, True, 9999, math.nan, math.inf, "bad", [], {}):
