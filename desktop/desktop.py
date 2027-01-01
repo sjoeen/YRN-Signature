@@ -102,7 +102,7 @@ class Header(QWidget):
         self.emblem=icon;self.caption=title;self.dupe=None;self.terminal_menu=None
         actions=[]
         if linked:
-            actions.append(('tile','Fit this window',lambda:host.links.fit(parent.body)))
+            actions.append(('tile','Fit this window',lambda:parent.body.select(parent.body.wid)))
         elif not dialog:
             duplicate=tool(host.api,'duplicate','New '+base+' widget',lambda:host.duplicate(name))
             duplicate.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -343,7 +343,9 @@ class Desktop(Workspace,Panels,QWidget):
         api.changed.connect(self.changed)
         self.poll=QTimer(self);self.poll.timeout.connect(self.take_notifications);self.poll.start(1650)
         self._space_chord=False
-        self._remap_pending=False
+        self._remap_pending=None
+        self._after_expose=None
+        self._pending_power=None
         q=QApplication.instance();q.installEventFilter(self)
         self.reconcile()
     def changed(self,key):
@@ -440,6 +442,12 @@ class Desktop(Workspace,Panels,QWidget):
             return True
         return skipped or super().focusNextPrevChild(forward)
     def eventFilter(self,obj,e):
+        if (self._remap_pending or self._after_expose) and obj is self.windowHandle():
+            if e.type()==QEvent.Type.Hide:
+                self._remap_pending=self._after_expose=self._pending_power=None
+            elif (e.type()==QEvent.Type.Expose and obj.isExposed()
+                    and self._after_expose and not self._remap_pending):
+                QTimer.singleShot(0,self._after_expose)
         if self.shelf.isVisible():
             if obj is self.shelf and e.type() in (QEvent.Type.Show,QEvent.Type.Move):
                 self._clear_covered_focus()
@@ -483,21 +491,41 @@ class Desktop(Workspace,Panels,QWidget):
             if (isinstance(target,QDialog) or (isinstance(target,QWindow) and target.type()==Qt.WindowType.Dialog)
                     or QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None):
                 return button_space
+            on_center=self.center.shell and target is self.center.windowHandle() and self.center.isVisible()
+            if (k in (Key.Key_Tab,Key.Key_Backtab) and (target is self or target is self.windowHandle())
+                    and (self._pending_power==self.center.rev or
+                         (self.center.shell and self.center.energy.isVisible() and
+                          not self.center.windowHandle().isExposed()))):
+                return True
             if k==Key.Key_Escape:
+                if on_center:
+                    self.center.dismiss();return True
                 if target is self or target is self.windowHandle():
+                    # Cancel Power even before it has a surface. Keep the
+                    # remap callback for a later Controls request.
+                    if self._pending_power==self.center.rev:
+                        self._pending_power=None
+                        return True
+                    if self.center.shell and (self.center.energy.isVisible()
+                            or (self._after_expose and self.center.isVisible())):
+                        self.center.dismiss();return True
                     if self.shelf.isVisible():self.shelf.dismiss();return True
                     # The window handle sees Escape first. Wait for delivery
                     # to the widget so suggestions, video or search can use it.
                     if obj is self.windowHandle():return False
                 elif target is not self.center and target is not self.center.windowHandle():
                     return False
-            focused=QApplication.focusWidget()
+            # During a layer change Qt can target the new window before
+            # updating the application-wide focus widget.
+            focused=self.center.focusWidget() if on_center else QApplication.focusWidget()
+            if focused is None and (target is self or target is self.windowHandle()):
+                focused=self.focusWidget()
             # An external activation can raise a tile without requesting Qt
             # focus. Never send the next keystroke through it to a hidden tile.
             if obj is focused and self._covered_control(focused):
                 self.area.setFocus()
                 return True
-            in_center=self.center.isVisible() and any(isinstance(w,QWidget) and
+            in_center=on_center or self.center.isVisible() and any(isinstance(w,QWidget) and
                       (self.center is w or self.center.isAncestorOf(w)) for w in (focused,obj))
             if k==Key.Key_F4 and m==MOD.AltModifier and isinstance(obj,QWidget) and obj.window() in (self,self.center):
                 if not e.isAutoRepeat():
@@ -882,35 +910,57 @@ class Desktop(Workspace,Panels,QWidget):
         else:
             if not self._restore_control(self._hidden_focus):self.area.setFocus()
             self._hidden_focus=None
+    def _can_remap(self):
+        return (not sip.isdeleted(self) and self.isVisible() and not getattr(self,'_service_stop',False)
+                and not QApplication.closingDown() and not QApplication.instance().isSavingSession())
     def closeEvent(self,e):
         # KWin sends a close request to the focused desktop layer on Alt+F4.
         # Let real application windows keep their normal close and save prompts.
-        if (not getattr(self,'_service_stop',False) and hasattr(self,'_layer') and self.isVisible() and not QApplication.closingDown()
-                and not QApplication.instance().isSavingSession() and not sip.isdeleted(self.center)):
+        if hasattr(self,'_layer') and self._can_remap() and not sip.isdeleted(self.center):
             e.ignore()
             # Remapping Home after a separate Power layer steals keyboard
             # focus from it. Open that layer last, unless the user has since
             # opened or dismissed Controls.
-            power=None
+            self._pending_power=None
             if self.center.isVisible():self.center.dismiss()
-            elif self.center.shell:power=self.center.rev
+            elif self.center.shell:self._pending_power=self.center.rev
             else:self.center.show_power()
             if self._remap_pending:return
-            self._remap_pending=True
+            def present():
+                if sip.isdeleted(self) or self._after_expose is not present:return
+                self._after_expose=None
+                power,self._pending_power=self._pending_power,None
+                if not self._can_remap() or sip.isdeleted(self.center) or not self.windowHandle().isExposed():return
+                if self.center.isVisible():
+                    # A newer Controls request won while Home was remapping.
+                    # Preserve its page and selection, but map its layer last.
+                    if self.center.rev==before_remap or not self.center.isActiveWindow():
+                        self.center.hide()
+                        self.center.show()
+                elif self.center.rev==power:
+                    self.center.show_power()
             # The compositor retires this particular layer-surface on close.
             # Re-map with a fresh role so subsequent requests still arrive.
+            before_remap=None
             def remap():
-                if sip.isdeleted(self):return
-                self._remap_pending=False
-                if (not self.isVisible() or getattr(self,'_service_stop',False) or
-                        QApplication.closingDown() or QApplication.instance().isSavingSession()):return
+                nonlocal before_remap
+                if sip.isdeleted(self) or self._remap_pending is not remap:return
+                self._remap_pending=None
+                if not self._can_remap():
+                    self._after_expose=self._pending_power=None
+                    return
+                action,self._after_expose=self._after_expose,None
+                if not sip.isdeleted(self.center) and self.center.isVisible():before_remap=self.center.rev
                 self.hide()
+                # Wayland can map these layers in either order even if show()
+                # is called on Home first. Wait for its first visible frame.
+                self._after_expose=action
                 self.show()
-                if (power is not None and not sip.isdeleted(self.center)
-                        and self.center.rev==power and not self.center.isVisible()):
-                    self.center.show_power()
+            self._remap_pending=remap
+            self._after_expose=present if self.center.shell else None
             QTimer.singleShot(0,remap)
             return
+        self._remap_pending=self._after_expose=self._pending_power=None
         if not sip.isdeleted(self.center) and self.center.isVisible():self.center.dismiss()
         if getattr(self,'relay',None):self.relay.terminate()
         for key in self.linked:self.tiles[key].body.release()

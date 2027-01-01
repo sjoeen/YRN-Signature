@@ -546,6 +546,11 @@ for (const [id,cmd] of Object.entries(moves)) {
         continue;
     }
     const [x,y,width,height,focus]=cmd;
+    // A closing tab can leave focus vacant. Home and other clients may
+    // have acquired it after the last status, or during the restore itself.
+    const canFocus = () => focus && !w.deleted &&
+        (focus !== "resume" || !workspace.activeWindow || workspace.activeWindow === w);
+    if (focus && !canFocus()) continue;
     if (w.fullScreen && id in braveTiles) {
         if (w.pid === ION_PID || w.lockScreen || !w.normalWindow || w.dialog || w.transientFor) continue;
         if (focus) w.minimized=false;
@@ -554,7 +559,7 @@ for (const [id,cmd] of Object.entries(moves)) {
             const [x,y,width,height]=braveTiles[id];
             w.frameGeometry={x,y,width,height};
         }
-        if (focus) workspace.activeWindow=w;
+        if (canFocus()) workspace.activeWindow=w;
         continue;
     }
     // A normal Brave window may have minimized after the layout snapshot.
@@ -569,7 +574,7 @@ for (const [id,cmd] of Object.entries(moves)) {
         const rect = {x,y,width:g.width,height:g.height};
         w.frameGeometry = id in braveTiles ? normalBraveFrame(w,rect) : rect;
     }
-    if (focus) workspace.activeWindow=w;
+    if (canFocus()) workspace.activeWindow=w;
 }
 """.replace('ION_PID',str(os.getpid()))
 
@@ -604,6 +609,7 @@ class _Receiver(QObject):
 
 class WindowLinks(QObject):
     changed=pyqtSignal()
+    groups_changed=pyqtSignal()
 
     def __init__(self,host):
         super().__init__(host)
@@ -617,6 +623,9 @@ class WindowLinks(QObject):
         self.parking_window=None
         self._pending_fit=weakref.WeakKeyDictionary()
         self._latest=""
+        self._batch_active={}
+        self._batch_parked=set()
+        self._groups_dirty=False
         self._unlisted=set()
         self._path='/IonWindowLinks/w'+uuid.uuid4().hex
         self._registered=False
@@ -824,41 +833,76 @@ if (home && home.active && !homeLocked() && !homeModal(home)) home.objectName = 
             self._home_ready=False
             self._watching=False
             self._latest=""
+            self._batch_active.clear()
+            self._batch_parked.clear()
+            self._groups_dirty=False
             self._unlisted.clear()
             if new:QTimer.singleShot(750,self.refresh)
 
+    def _rows(self):
+        rows=json.loads(self._latest)
+        if not isinstance(rows,list):raise ValueError('Invalid window list')
+        for item in rows:
+            if isinstance(item,list) and len(item) in (1,6,7,8) and all(isinstance(x,str) for x in item[:4]):
+                yield item
+
     def _receive(self,text):
         if not self.live or (self._registered and not self._watching) or len(text)>4_000_000:return
-        # A second candidate can appear and disappear inside one batch. Keep
-        # each observation while a launch is waiting for an unambiguous match.
-        # Also keep the minimization that acknowledges a park. A quick native
-        # restore can otherwise leave the final status identical to the first.
-        if self._events.isActive() and (getattr(self,'_brave_launch',None) is not None or
-                (self._parked and any(w['id'] in self._parked and not w['minimized'] for w in self.windows))):
-            self._events.stop()
-            self._update()
+        if self._events.isActive():
+            # Remember activation order without applying an obsolete snapshot
+            # that could minimize the user's final choice in a quick switch.
+            members={wid for group in self._bound if not sip.isdeleted(group)
+                     for wid in getattr(group,'members',())}
+            if members:
+                hidden={w['id'] for w in self.windows if w['minimized'] and w['id'] in self._parked}
+                try:
+                    for row in self._rows():
+                        wid=row[0]
+                        if len(row)==1 or row[5] or wid not in members:continue
+                        # A restore followed by a manual minimize can leave
+                        # the last snapshot unchanged, even without focus.
+                        if wid in hidden:self._parked.discard(wid)
+                        if row[4]:
+                            self._batch_active.pop(wid,None)
+                            self._batch_active[wid]=None
+                except (ValueError,TypeError,RecursionError,RuntimeError):
+                    pass
+            # Brave needs every launch candidate. A quick native restore can
+            # also overwrite the status that acknowledged a park. Apply those
+            # updates now, but wait for the final status to switch group tabs.
+            if getattr(self,'_brave_launch',None) is not None or (
+                    self._parked and any(w['id'] in self._parked and not w['minimized'] for w in self.windows)):
+                self._batch_parked.update(self._pending_hide & members)
+                self._events.stop()
+                self._update(intermediate=True)
         self._latest=text
         if not self._events.isActive():self._events.start(50)
 
-    def _update(self):
+    def _update(self,*,intermediate=False):
         try:
-            rows=json.loads(self._latest)
-            if not isinstance(rows,list):raise ValueError('Invalid window list')
             result=[]
             unlisted=set()
-            for item in rows:
-                if not isinstance(item,list) or len(item) not in (1,6,7,8) or not all(isinstance(x,str) for x in item[:4]):continue
+            for item in self._rows():
                 entry=None if len(item)==1 else _record(item)
                 if entry:result.append(entry)
                 elif _ID.fullmatch(item[0]):unlisted.add(item[0])
         except (ValueError,TypeError,RecursionError,RuntimeError):
             self._latest=""
+            self._batch_active.clear()
+            self._batch_parked.clear()
             return
         self._listener_wait.stop()
         # A surface can join the taskbar or acquire its app ID after mapping.
         # Count it as pre-existing even before the sidebar can display it.
         self._unlisted=unlisted
-        self._set(result)
+        if not intermediate:
+            # A user restore and minimize releases our claim, unless the tab
+            # is hidden by a newer click whose status is in the same batch.
+            self._parked.update(w['id'] for w in result if w['minimized'] and w['id'] in self._batch_parked)
+        self._set(result,intermediate=intermediate)
+        if not intermediate:
+            self._batch_active.clear()
+            self._batch_parked.clear()
 
     def flush_status(self):
         """Apply any queued KWin changes before acting on a window or tab."""
@@ -873,9 +917,16 @@ if (home && home.active && !homeLocked() && !homeModal(home)) home.objectName = 
         if not self._latest:return None
         return self._unlisted.union(w['id'] for w in self.windows)
 
-    def _set(self,items):
+    def _set(self,items,*,intermediate=False):
         items=list({record["id"]:record for record in items}.values())
-        if items==self.windows:return
+        if items!=self.windows:
+            self._groups_dirty=True
+            self._apply(items)
+        if not intermediate and (self._groups_dirty or self._batch_active):
+            self._groups_dirty=False
+            self.groups_changed.emit()
+
+    def _apply(self,items):
         visible={w['id'] for w in items if not w['minimized']}
         self._pending_hide.intersection_update(visible)
         restored=visible.intersection(w['id'] for w in self.windows if w['minimized'])
@@ -958,8 +1009,8 @@ if (home && home.active && !homeLocked() && !homeModal(home)) home.objectName = 
     def bound_id(self,widget):
         return self._bound.get(widget)
 
-    def bind(self,widget,wid):
-        if not self._known(wid):return False
+    def bind(self,widget,wid,*,activate=True):
+        if sip.isdeleted(widget) or not self._known(wid):return False
         for other,linked in list(self._bound.items()):
             if linked==wid or other is widget:self.unbind(other)
         self._bound[widget]=wid
@@ -968,6 +1019,11 @@ if (home && home.active && !homeLocked() && !homeModal(home)) home.objectName = 
             parent.installEventFilter(self)
             if parent is self.host:break
             parent=parent.parentWidget()
+        if not activate:
+            # KWin already chose this client. Follow its geometry without
+            # claiming focus or blocking a second Alt+Tab while it settles.
+            if not self._settle.isActive():self._settle.start(80)
+            return True
         token=object()
         self._pending_fit[widget]=token
         def initial_fit():
@@ -1048,12 +1104,18 @@ if (home && home.active && !homeLocked() && !homeModal(home)) home.objectName = 
             if cached and area!=(cached[1] if outer else cached[0]):self._last.pop(wid)
             return area
 
-    def fit(self,widget):
+    def fit(self,widget,*,resume=False):
         wid=self._bound.get(widget)
         self.flush_status()
-        if self._bound.get(widget)!=wid or not self._known(wid):return False
+        if sip.isdeleted(widget) or self._bound.get(widget)!=wid or not self._known(wid):return False
         placement=self._placement(widget,wid)
         if not placement:return False
+        if resume:
+            if QApplication.activeWindow() or any(w['active'] and not w['minimized'] for w in self.windows):
+                return False
+            # KWin can decline the handoff. Only a subsequent status may
+            # remove this tab from the group's parked windows.
+            return self._move({wid:placement[0]+['resume']})
         placed=self._move({wid:placement[0]+[True]})
         if placed:
             self._last[wid]=placement

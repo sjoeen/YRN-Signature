@@ -288,12 +288,77 @@ def check_layer_close():
  # Simulate KWin closing the Home surface while Apps is still open.
  h._layer=object()
  h.apps();wait()
- assert not h.close() and not h.close() and not c.isVisible()
+ # Delay Home's Expose. Calling show() does not guarantee that the
+ # compositor has mapped Home before it handles a separate Power layer.
+ win=h.windowHandle()
+ class HoldFrame(QObject):
+  def eventFilter(self,obj,event):
+   return obj is win and event.type()==QEvent.Type.Expose
+ hold=HoldFrame()
+ def pause_remap():
+  app.installEventFilter(hold)
+  try:
+   assert not h.close() and not h.close() and not c.isVisible()
+   wait()
+   assert h.isVisible() and not c.isVisible()
+  finally:app.removeEventFilter(hold)
+ def frame():app.sendEvent(win,QExposeEvent(QRegion(h.rect())))
+ pause_remap()
+ frame();frame()
  wait()
  assert h.isVisible() and h.panel and c.energy.isVisible()
  assert not h.close() and not c.isVisible()
  wait()
  assert h.isVisible() and not c.isVisible()
+ # A queued callback from a now hidden surface must not open Power
+ # over a later appearance of Home.
+ pause_remap()
+ frame()
+ h.hide();h.show();wait()
+ assert not c.isVisible()
+ # Cancel before remap, before Expose and before the deferred show.
+ def esc():app.sendEvent(win,QKeyEvent(QEvent.Type.KeyPress,Key.Key_Escape,MOD.NoModifier))
+ assert not h.close()
+ esc();wait()
+ assert h.panel and not c.isVisible()
+ pause_remap()
+ esc();frame();wait()
+ assert h.panel and not c.isVisible()
+ pause_remap()
+ frame();esc();wait()
+ assert h.panel and not c.isVisible()
+ assert not h.close()
+ h.hide();h.show();wait()
+ assert h.panel and not c.isVisible()
+ # Home can receive Escape while the separate layer is gaining focus.
+ c.show_power();esc();wait()
+ assert h.panel and not c.isVisible()
+ c.show_power()
+ app.sendEvent(c.windowHandle(),QKeyEvent(QEvent.Type.KeyPress,Key.Key_Escape,MOD.NoModifier))
+ wait()
+ assert h.panel and not c.isVisible()
+ pause_remap()
+ c.open_page();wait()
+ frame();wait()
+ QTest.keyClick(c.windowHandle(),Key.Key_Escape);wait()
+ assert h.panel and not c.isVisible()
+ for keys in ('Ctrl+Alt+C','Meta+Space'):
+  comb=QKeySequence(keys)[0]
+  for action in ('open','cancel','reopen'):
+   if action=='reopen':
+    c.open_page();wait()
+    h.activateWindow();wait()
+   assert not h.close()
+   if action=='cancel':
+    previous=h.focusWidget()
+    app.sendEvent(win,QKeyEvent(QEvent.Type.KeyPress,Key.Key_Tab,MOD.NoModifier))
+    assert h.focusWidget() is previous
+    esc()
+   app.sendEvent(win,QKeyEvent(QEvent.Type.KeyPress,comb.key(),comb.keyboardModifiers()))
+   wait()
+   assert c.isVisible() and c.page=='Controls' and c.isActiveWindow(),(keys,action,c.page,app.activeWindow())
+   QTest.keyClick(c.windowHandle(),Key.Key_Escape);wait()
+   assert h.panel and not c.isVisible()
  # A new Controls request or a service stop supersedes pending Power.
  assert not h.close()
  c.open_page();c.dismiss();wait()

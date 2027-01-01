@@ -90,12 +90,12 @@ class LinkedWindow(QWidget):
         self.title=label('','heading')
         self.title.setAlignment(C)
         space.addWidget(self.title)
-        self.fit=simple('Fit window',lambda:host.links.fit(self),primary=True)
+        self.fit=simple('Fit window',lambda:self.select(self.wid),primary=True)
         row(space,None,self.fit,None)
         space.addStretch()
         self.tabs.currentChanged.connect(self.choose)
         self.tabs.tabBarClicked.connect(self.refit)
-        host.links.changed.connect(self.update_state)
+        host.links.groups_changed.connect(self.update_state)
         self.update_state()
 
     def update_pin(self):
@@ -125,7 +125,7 @@ class LinkedWindow(QWidget):
         if not center.fit_mode.isChecked():center.fit_mode.click()
 
     def refit(self,i):
-        if i>=0 and self.tabs.tabData(i)==self.wid:self.host.links.fit(self)
+        if i>=0 and self.tabs.tabData(i)==self.wid:self.select(self.wid)
 
     def choose(self,i):
         if i>=0:self.select(self.tabs.tabData(i))
@@ -159,40 +159,61 @@ class LinkedWindow(QWidget):
 
     def update_state(self):
         if self.dead:return
-        records={v['id']:v for v in self.host.links.windows}
+        links=self.host.links
+        records={v['id']:v for v in links.windows}
         self.members=[v for v in self.members if v in records]
         previous=self._observed
         self._observed=next((v for v in self.members if records[v]['active'] and not records[v]['minimized']),None)
+        # Several Alt+Tab selections can reach KWin in a single status batch.
+        # Park skipped tabs against the final snapshot, never the next target.
+        recent=[wid for wid in links._batch_active if wid in self.members and
+                (not records[wid]['minimized'] or records[wid].get('tucked'))]
+        selected=self._observed or (recent[-1] if recent else None)
+        for wid in recent:
+            if wid not in (self.wid,selected):links.park(wid)
         # A status flushed as the group hides can report another tab coming
         # forward. Park it too, keeping the binding that is being hidden.
-        if self._observed and self._observed!=self.wid and self.host.links.parking_window==self.wid:
-            self.host.links.park(self._observed)
+        if selected and selected!=self.wid and links.parking_window==self.wid:
+            links.park(selected)
         # Alt+Tab and KDE's overview can bring an inactive member forward.
-        elif (self._observed and self._observed not in (previous,self.wid) and self.isVisible()
-                and self not in self.host.links._pending_fit):
-            self.select(self._observed)
+        elif (selected and selected not in (previous,self.wid) and self.isVisible()
+                and selected not in links._pending_hide and self not in links._pending_fit):
+            self.select(selected,activate=False)
             return
         if self.members and self.wid not in self.members:
-            self.select(self.members[0])
+            # A background close changes the binding, not the user's focus.
+            # Only continue a foreground group with a tab it can safely show.
+            resume=None
+            if previous==self.wid and self.isVisible() and links.parking_window!=self.wid:
+                resume=next((wid for wid in self.members if not records[wid]['minimized']
+                             or wid in links._parked),None)
+            if self.select(resume or self.members[0],activate=False) and resume:
+                links.fit(self,resume=True)
             return
         self.render(records)
 
-    def select(self,wid):
-        if self.dead:return False
+    def select(self,wid,*,activate=True):
+        if self.dead or sip.isdeleted(self):return False
         links=self.host.links
         # A close can still be queued when a tab or Fit action is clicked.
         # Refresh while the old binding and member list are still consistent.
         links.flush_status()
-        if not links._known(wid):return False
+        if self.dead or sip.isdeleted(self) or not links._known(wid):return False
+        old=self.wid
         if wid!=self.wid or not self.members:
-            old=self.wid
-            if not links.bind(self,wid):return False
-            if old in self.members:links.park(old)
+            if not links.bind(self,wid,activate=False):return False
             if wid not in self.members:self.members.append(wid)
             self.wid=wid
             self.render({w['id']:w for w in links.windows})
-        else:links.fit(self)
-        self.host.current=self.key
+        # Fit first on an existing tile. This avoids a delayed focus request
+        # and an intermediate status with both tabs minimized on rapid clicks.
+        if activate:
+            links._pending_fit.pop(self,None)
+            if old!=wid:self._observed=None
+            links.fit(self)
+        if self.dead or sip.isdeleted(self) or self.wid!=wid:return False
+        if old!=wid and old in self.members:links.park(old)
+        if activate or (wid==self._observed and self.isVisible()):self.host.current=self.key
         return True
 
     def detach(self,wid):
@@ -202,6 +223,8 @@ class LinkedWindow(QWidget):
         self.host.links.release_parked([wid])
         if not self.members:
             self.host.remove(self.key)
+        elif self.wid not in self.members:
+            self.select(self.members[0])
         else:
             self.update_state()
 

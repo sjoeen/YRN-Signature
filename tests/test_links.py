@@ -12,6 +12,7 @@ from PyQt6.QtQml import QJSEngine
 from PyQt6.QtWidgets import QWidget,QApplication,QMenu
 from PyQt6.QtTest import QTest
 import window_links as wl
+from joined import LinkedWindow
 from workspace import Workspace
 app=QApplication([])
 ONE='0_{00000000-1111-2222-3333-444444444444}'
@@ -201,6 +202,145 @@ class Links(TestCase):
         QTest.qWait(240)
         self.assertEqual(self.script.call_count,2)
         self.assertFalse(self.links.fit(self.body))
+
+    def group(self):
+        self.host.api.get.return_value=[]
+        self.host.api.icon.return_value=QIcon()
+        self.host.links=self.links
+        self.links.live=self.links._watching=True
+        self.host.linked={'Window':self.apps[0]}
+        group=LinkedWindow(self.host,'Window')
+        group.strip.setParent(self.parent)
+        group.setParent(self.parent)
+        group.setGeometry(self.body.geometry())
+        group.show()
+        group.members.append(TWO)
+        group.render({w['id']:w for w in self.apps})
+        self.assertTrue(self.links.bind(group,ONE))
+        self.assertTrue(self.links.place_group(group,ONE,[TWO]))
+        self.script.reset_mock()
+        return group
+
+    def queue_tabs(self,active,hidden=(),tucked=()):
+        self.links._receive(json.dumps([
+            [w['id'],w['title'],w['desktop'],w['wmclass'],w['id']==active,
+             w['id'] in hidden or w['id'] in tucked,True,w['id'] in tucked]
+            for w in self.apps]))
+
+    def test_observed_tab_follows_without_reclaiming_focus(self):
+        group=self.group()
+        first,second=self.apps
+        self.links._set([dict(first,active=False),dict(second,active=True,minimized=False)])
+        self.assertEqual(self.links.bound_id(group),TWO)
+        self.assertEqual(self.links._parked,{ONE})
+        self.script.reset_mock()
+        # Home has focus again, with its status still in the observer batch.
+        self.queue_tabs(None,hidden=[ONE])
+        QTest.qWait(230)
+        self.script.assert_called_once()
+        self.assertIn(json.dumps({TWO:self.links._box(group)+[False]}),self.script.call_args.args[0])
+
+    def test_rapid_native_tab_switches_then_explicit_selection(self):
+        group=self.group()
+        self.queue_tabs(TWO)
+        self.queue_tabs(ONE)
+        self.links.flush_status()
+        self.assertEqual(self.links.bound_id(group),ONE)
+        self.assertEqual(group.tabs.currentIndex(),0)
+        self.script.assert_called_once()
+        self.assertIn(json.dumps({TWO:'minimize'}),self.script.call_args.args[0])
+        self.queue_tabs(ONE,hidden=[TWO])
+        self.links.flush_status()
+        self.script.reset_mock()
+        group.tabs.setCurrentIndex(1)
+        # Fit before parking the former tab. A click back or a hide can
+        # arrive after just the first status of this switch.
+        self.assertEqual(self.links.bound_id(group),TWO)
+        self.assertIn(json.dumps({TWO:self.links._box(group)+[True]}),self.script.call_args_list[0].args[0])
+        self.assertIn(json.dumps({ONE:'minimize'}),self.script.call_args_list[1].args[0])
+        self.queue_tabs(None,tucked=[TWO],hidden=[ONE])
+        QTest.qWait(120)
+        self.assertEqual(self.script.call_count,2)
+
+    def test_home_after_activation_in_same_batch_keeps_one_group_tab(self):
+        group=self.group()
+        self.queue_tabs(TWO)
+        self.queue_tabs(None,tucked=[ONE,TWO])
+        self.links.flush_status()
+        self.assertEqual(self.links.bound_id(group),TWO)
+        self.assertEqual(self.links._parked,{ONE})
+        self.script.assert_called_once()
+        self.assertIn(json.dumps({ONE:'minimize'}),self.script.call_args.args[0])
+
+    def test_user_minimize_in_same_batch_is_not_released_with_group(self):
+        group=self.group()
+        self.queue_tabs(TWO)
+        self.queue_tabs(None,hidden=[TWO])
+        self.links.flush_status()
+        group.release()
+        self.script.assert_not_called()
+
+    def test_fit_keeps_the_clicked_target_through_a_queued_activation(self):
+        group=self.group()
+        self.queue_tabs(TWO)
+        group.fit.click()
+        self.assertEqual(self.links.bound_id(group),ONE)
+        self.assertEqual(self.links._parked,{TWO})
+        self.assertIn(json.dumps({ONE:self.links._box(group)+[True]}),self.script.call_args_list[-2].args[0])
+
+    def test_header_fit_keeps_the_clicked_target_through_a_queued_activation(self):
+        from desktop import Header
+        from PyQt6.QtWidgets import QToolButton
+        self.parent.body=group=self.group()
+        header=Header(self.parent,self.host,'Window')
+        fit,=[b for b in header.findChildren(QToolButton) if b.accessibleName()=='Fit this window']
+        self.queue_tabs(TWO)
+        fit.click()
+        self.assertEqual(self.links.bound_id(group),ONE)
+        self.assertEqual(self.links._parked,{TWO})
+        self.assertIn(json.dumps({ONE:self.links._box(group)+[True]}),self.script.call_args_list[-2].args[0])
+
+    def test_background_close_keeps_survivor_parked_until_fit(self):
+        group=self.group()
+        first,second=self.apps
+        self.links._set([dict(first,active=False),second])
+        self.host.current='Today'
+        self.links._set([second])
+        QTest.qWait(120)
+        self.assertEqual(self.host.current,'Today')
+        self.assertEqual(self.links.bound_id(group),TWO)
+        self.assertEqual(self.links._parked,{TWO})
+        self.script.assert_not_called()
+        group.fit.click()
+        self.assertIn(json.dumps({TWO:self.links._box(group)+[True]}),self.script.call_args.args[0])
+        self.assertFalse(self.links._parked)
+
+    def test_foreground_close_leaves_user_minimization_alone(self):
+        self.group()
+        self.links._parked.clear()
+        app.setActiveWindow(None)
+        self.links._set(self.apps[1:])
+        QTest.qWait(120)
+        self.script.assert_not_called()
+
+    def test_foreground_close_resumes_parked_tab_only_while_focus_is_vacant(self):
+        self.group()
+        app.setActiveWindow(None)
+        self.links._set(self.apps[1:])
+        self.script.assert_called_once()
+        self.assertEqual(self.links._parked,{TWO})
+        for active,expected in [('other',[True,False]),('null',[False,True])]:
+            engine=QJSEngine()
+            result=engine.evaluate("""
+                const other={}, tab={internalId:'%s',normalWindow:true,minimized:true,setMaximize(){}};
+                const workspace={windowList:()=>[tab],activeWindow:%s};
+                %s
+                [tab.minimized,workspace.activeWindow===tab]
+            """%(TWO[2:],active,self.script.call_args.args[0]))
+            self.assertFalse(result.isError(),result.toString())
+            self.assertEqual(result.toVariant(),expected)
+        self.links._set([dict(self.apps[1],active=True,minimized=False)])
+        self.assertFalse(self.links._parked)
 
     def test_stale(self):
         self.links.live=True
