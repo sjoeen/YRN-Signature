@@ -193,6 +193,7 @@ def guard():
         raise RuntimeError('Missing KDE applications directory.')
     if ENTRY.exists() and (not ENTRY.is_file() or ENTRY.read_bytes() not in (BODY.encode(), LEGACY_BODY.encode())):
         raise RuntimeError('An unrelated or edited launcher occupies the target location.')
+    pending_refresh()
 
 
 def read_backup():
@@ -242,6 +243,7 @@ def restore(api, *, restore_audio=True):
                 raise RuntimeError('Volume settings changed during restore. Leaving them alone.')
             set_audio(audio, local=local)
     wait_for(api, False)
+    finish_refresh()
     BACKUP.unlink()
 
 
@@ -258,6 +260,27 @@ def sync_directory(path):
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def pending_refresh():
+    # A second name for the known backup survives a stop between the atomic
+    # launcher swap and the cache rebuild. The shortcuts themselves don't
+    # change, so checking their owners cannot detect stale action commands.
+    marker = STATE/'.refresh-pending'
+    previous = STATE/'before-wait.desktop'
+    if not marker.exists() and not marker.is_symlink():
+        return None
+    if (marker.is_symlink() or previous.is_symlink() or not previous.is_file()
+            or not marker.samefile(previous) or previous.read_bytes() != LEGACY_BODY.encode()):
+        raise RuntimeError('Unexpected pending brightness refresh. Leaving it alone.')
+    return marker
+
+
+def finish_refresh():
+    marker = pending_refresh()
+    if marker:
+        marker.unlink()
+        sync_directory(STATE)
 
 
 def replace_launcher(expected, replacement, installed):
@@ -294,6 +317,8 @@ def upgrade(api):
             draft.flush()
             os.fsync(draft.fileno())
             os.link(draft.name, previous)
+    if not pending_refresh():
+        os.link(previous, STATE/'.refresh-pending')
     sync_directory(STATE)
     updated = replace_launcher(LEGACY_BODY, BODY, installed)
     try:
@@ -305,7 +330,9 @@ def upgrade(api):
         replace_launcher(BODY, LEGACY_BODY, updated)
         sync_directory(ENTRY.parent)
         refresh()
+        finish_refresh()
         raise
+    finish_refresh()
 
 
 def apply(api):
@@ -317,6 +344,11 @@ def apply(api):
         if ENTRY.exists() and matches(api, True) and saved(True) and audio == 'false':
             if ENTRY.read_bytes() == LEGACY_BODY.encode():
                 upgrade(api)
+            elif pending_refresh():
+                sync_directory(ENTRY.parent)
+                refresh()
+                wait_for(api, True)
+                finish_refresh()
             return
         raise RuntimeError('Existing backup detected. Run restore first.')
     if ENTRY.exists() or api.allActionsForComponent([APP,'','','']) or not matches(api, False):

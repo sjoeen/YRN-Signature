@@ -97,8 +97,45 @@ exit "$RESULT"
                 self.assertEqual(q.ENTRY.read_text(), q.LEGACY_BODY)
                 self.assertEqual(q.ENTRY.stat().st_mode & 0o777, 0o640)
                 self.assertEqual(q.BACKUP.read_bytes(), self.before)
+                self.assertFalse((q.STATE/'.refresh-pending').exists())
         q.assign.assert_not_called()
         q.set_audio.assert_not_called()
+
+    def test_retry_refreshes_an_interrupted_launcher_publication_once(self):
+        unlink = Path.unlink
+
+        def interrupt(path, *args, **kwargs):
+            unlink(path, *args, **kwargs)
+            if path.name == 'launcher':
+                # The swap committed, but replace_launcher has not returned.
+                raise KeyboardInterrupt()
+
+        with patch.object(Path, 'unlink', interrupt), self.assertRaises(KeyboardInterrupt):
+            q.apply(self.api)
+        self.assertEqual(q.ENTRY.read_text(), q.BODY)
+        q.refresh.assert_not_called()
+        published = q.ENTRY.stat()
+        with patch.object(q, 'refresh', side_effect=KeyboardInterrupt()), self.assertRaises(KeyboardInterrupt):
+            q.apply(self.api)
+        q.apply(self.api)
+        q.apply(self.api)
+        q.refresh.assert_called_once()
+        self.assertTrue(os.path.samestat(published, q.ENTRY.stat()))
+        self.assertEqual(q.BACKUP.read_bytes(), self.before)
+        self.assertEqual(self.previous.read_text(), q.LEGACY_BODY)
+        self.assertEqual(self.previous.stat().st_nlink, 1)
+        q.assign.assert_not_called()
+        q.set_audio.assert_not_called()
+
+    def test_unrelated_pending_file_is_left_alone(self):
+        marker = q.STATE/'.refresh-pending'
+        marker.write_text('unrelated')
+        with self.assertRaisesRegex(RuntimeError, 'pending'):
+            q.apply(self.api)
+        self.assertEqual(marker.read_text(), 'unrelated')
+        self.assertEqual(q.ENTRY.read_text(), q.LEGACY_BODY)
+        self.assertEqual(q.BACKUP.read_bytes(), self.before)
+        q.refresh.assert_not_called()
 
     def test_user_edits_never_replaced(self):
         altered = q.LEGACY_BODY + '# customized\n'
