@@ -240,6 +240,16 @@ assert api.get('native.tools.GitHub.editor')=='editor-1'
 api.set('Browser',{'browser':'Built-in tabs','sites':[['Example','example.org'],['Second','example.com']]})
 page('Browser')
 title,link=prefs.siteRows[0]
+# Qt's length limit counts UTF-16 units. A cut emoji must not poison
+# autosave, and an emoji that fits should survive saving and reopening.
+for count,expected in [(39,'Example'),(38,'x'*38+'🚤')]:
+    title.selectAll()
+    QApplication.clipboard().setText('x'*count+'🚤')
+    title.paste()
+    assert api.get('Browser')['sites'][0][0]==expected
+    api.save()
+    assert Api(home).get('Browser')['sites'][0][0]==expected
+title.setText('Example');title.textEdited.emit(title.text())
 for value in ('','file:///etc/passwd','javascript:alert(1)','https://foo bar','ftp://example.com','https://name:pass@example.org','https://localhost:xyz',
               'https://[broken','https://payroll..example.org','payroll..example.org',
               'tel:123','[::1]:99999/secret','https;//localhost:8443/secret','intranet:invalid/private'):

@@ -70,6 +70,16 @@ class SessionDrafts(TestCase):
         self.apply('Blank')
         self.assertFalse(self.desk.tiles)
 
+    def test_incomplete_utf16_edit_does_not_block_other_saves(self):
+        # An interrupted Qt edit can leave a lone surrogate in one field.
+        self.api.set('interrupted', 'partial\ud83d')
+        self.api.set('valid', 'Ålesund 🚤')
+        self.api.save()
+        restored = Api(self.api.path.parent)
+        self.assertEqual(restored.get('valid'), 'Ålesund 🚤')
+        self.assertEqual(restored.get('interrupted'), 'partial\ud83d')
+        self.assertIn('Ålesund 🚤', self.api.path.read_text(encoding='utf-8'))
+
     def browser(self):
         self.api.set('Browser', dict(browser='Built-in tabs', onlineSuggestions=False,
                                      sites=[['Guide', 'guide.example.org']]))

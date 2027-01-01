@@ -1037,6 +1037,8 @@ class Preferences(QWidget):
     def updateSite(self,i):
         title,addr=self.siteRows[i]
         name,url=title.text().strip(),addr.text().strip()
+        # Reject an incomplete emoji at the field's UTF-16 length limit.
+        if re.search(r'[\ud800-\udfff]',name):name=''
         address=Browser.address(url)
         valid=Browser.valid(address) and not any(c.isspace() for c in url)
         if valid and url!=address:

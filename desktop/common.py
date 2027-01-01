@@ -201,7 +201,9 @@ class Api(QObject):
         self.data[k]=v;self.saver.start(180);self.changed.emit(k)
     def save(self):
         try:
-            raw=json.dumps(self.data,ensure_ascii=False).encode()
+            # Qt counts UTF-16 units and can truncate between emoji halves.
+            # Escape only lone surrogates as JSON so other settings still save.
+            raw=json.dumps(self.data,ensure_ascii=False).encode('utf-8','backslashreplace')
             f=QSaveFile(str(self.path))
             if not f.open(QIODevice.OpenModeFlag.WriteOnly) or f.write(raw)!=len(raw) or not f.commit():
                 raise OSError(f.errorString())
