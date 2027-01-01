@@ -11,7 +11,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QPoint, Qt
 from PyQt6.QtGui import QKeySequence
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QDialog, QLineEdit, QToolButton
+from PyQt6.QtWidgets import QApplication, QDialog, QLineEdit, QPushButton, QToolButton
 
 app = QApplication(['Workspace'])
 assert backend.DEV and app.platformName() == 'offscreen'
@@ -604,6 +604,90 @@ with tempfile.TemporaryDirectory() as home:
     click(desk.layoutFeedback.undo)
     assert desk.minimized == {'Calendar'} and not calendar.isVisible() and desk.tiles['Today'].isVisible()
     print('PASS calendar event restores its widget and undo restores temporary minimized state')
+
+    # The tempo editor is modeless. Its native window and its controls must
+    # both keep keyboard input, even with a launcher open in the background.
+    desk.dismiss_all()
+    desk.open('Spotify')
+    desk.duplicate('Spotify')
+    desk.set_free(False)
+    desk.activateWindow()
+    flush()
+    first, second = (desk.tiles[k].body for k in ('Spotify', 'Spotify#2'))
+    for music, title in ((first, 'First'), (second, 'Second')):
+        music.set_data(dict(available=True, title=title, length=180, bpm=110))
+    click(first.wave)
+    for _ in range(50):
+        if second.badge.hasFocus():
+            break
+        QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Tab)
+    assert desk.current == 'Spotify' and second.badge.hasFocus()
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Space)
+    flush()
+    dialog = second.panel
+    assert not dialog.isModal() and dialog.spin.hasFocus()
+    for chord in ('Ctrl+K', 'Ctrl+Alt+L', 'Ctrl+Alt+C', 'Alt+1', 'Ctrl+Alt+D'):
+        QTest.keySequence(app.focusWindow(), QKeySequence(chord))
+        flush()
+        assert not desk.panel and not desk.center.isVisible()
+        assert desk.board == ['Spotify', 'Spotify#2'] and dialog.spin.hasFocus()
+    QTest.keySequence(app.focusWindow(), QKeySequence('Ctrl+A'))
+    for key in (Qt.Key.Key_1, Qt.Key.Key_5, Qt.Key.Key_7, Qt.Key.Key_Return):
+        QTest.keyClick(app.focusWindow(), key)
+    assert dialog.spin.value() == 157 and dialog.dirty
+    desk.activateWindow()
+    flush()
+    QTest.keySequence(app.focusWindow(), QKeySequence('Ctrl+K'))
+    flush()
+    query = desk.panel.findChild(QLineEdit)
+    assert query.hasFocus()
+    dialog.activateWindow()
+    flush()
+    QTest.keyClick(app.focusWindow(), Qt.Key.Key_Tab)
+    assert dialog.apply.hasFocus() and desk.focusWidget() is query
+    for chord in ('Ctrl+Shift+Space', 'Ctrl+Alt+Space', 'Meta+Space'):
+        QTest.keySequence(app.focusWindow(), QKeySequence(chord))
+        assert not desk.clean and dialog.dirty and not api.get('media.tempo', {})
+        assert dialog.apply.hasFocus() and not desk.center.isVisible()
+    QTest.keyClick(app.focusWindow(), Qt.Key.Key_Space)
+    assert api.get('media.tempo') == {second.titlekey: 157}
+    QTest.keyClick(app.focusWindow(), Qt.Key.Key_Escape)
+    assert not dialog.isVisible() and desk.panel.isVisible()
+    desk.activateWindow()
+    flush()
+    QTest.keyClick(app.focusWindow(), Qt.Key.Key_Escape)
+    assert not desk.panel
+    print('PASS modeless tempo editor keeps typing, Tab and shortcuts separate from Home')
+
+    # A window-modal editor also owns its keys. A workspace shortcut must not
+    # click Delete, while a deliberate Space should still activate the button.
+    desk.dismiss_all()
+    desk.open('Notes')
+    flush()
+    notes = desk.tiles['Notes'].body
+    click(notes.add)
+    editor = notes.editor
+    assert app.activeModalWidget() is editor
+    title = editor.findChild(QLineEdit)
+    assert title.hasFocus()
+    QTest.keyClicks(title, 'Keep this note')
+    flush()
+    assert notes.items[0]['name'] == 'Keep this note'
+    delete = next(b for b in editor.findChildren(QPushButton) if b.accessibleName() == 'Delete note')
+    delete.setFocus()
+    QTest.keySequence(app.focusWindow(), QKeySequence('Ctrl+K'))
+    for chord in ('Ctrl+Shift+Space', 'Ctrl+Alt+Space', 'Meta+Space'):
+        QTest.keySequence(delete, QKeySequence(chord))
+        flush()
+        assert app.activeModalWidget() is editor and delete.hasFocus()
+        assert notes.items[0]['name'] == 'Keep this note' and not notes.removed
+        assert not desk.panel and not desk.clean and not desk.center.isVisible()
+    QTest.keyClick(app.focusWindow(), Qt.Key.Key_Space)
+    flush()
+    assert sip.isdeleted(editor) and not notes.items and notes.removed
+    click(notes.undoBtn)
+    assert notes.items[0]['name'] == 'Keep this note'
+    print('PASS modal note editor accepts spaces and keeps modified Space from deleting a note')
 
     desk.close()
     desk.deleteLater()

@@ -433,10 +433,21 @@ class Desktop(Workspace,Panels,QWidget):
                             parent.body.setFocus()
                     break
                 parent=parent.parentWidget()
-        if e.type()==QEvent.Type.KeyPress and QApplication.activeModalWidget() is None and QApplication.activePopupWidget() is None:
+        if e.type()==QEvent.Type.KeyPress:
             m=e.modifiers();k=e.key()
+            # Qt treats even Ctrl+Alt+Space as a button click. Never let
+            # an unhandled chord accidentally activate the focused button.
+            button_space=(k==Key.Key_Space and isinstance(obj,QAbstractButton) and
+                          bool(m & (MOD.ControlModifier|MOD.AltModifier|MOD.MetaModifier)))
+            target=obj.window() if isinstance(obj,QWidget) else obj
+            # Dialogs own shortcuts and Tab traversal. Check both the native
+            # window and its controls before bypassing modal input, otherwise
+            # modified Space can click a destructive button in a modal dialog.
+            if isinstance(target,QDialog) or (isinstance(target,QWindow) and target.type()==Qt.WindowType.Dialog):
+                return button_space
+            if QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
+                return False
             if k==Key.Key_Escape:
-                target=obj.window() if isinstance(obj,QWidget) else obj
                 if target is self or target is self.windowHandle():
                     if self.shelf.isVisible():self.shelf.dismiss();return True
                     # The window handle sees Escape first. Wait for delivery
@@ -485,10 +496,6 @@ class Desktop(Workspace,Panels,QWidget):
                 if k==Key.Key_Escape and self.panel:self.close_panel();return True
                 return False
             if k==Key.Key_Space and m==MOD.MetaModifier:self.center.toggle();return True
-            # Qt treats even Ctrl+Alt+Space as a button click. Let shortcuts
-            # take priority, then swallow unassigned chords on buttons only.
-            button_space=(k==Key.Key_Space and isinstance(obj,QAbstractButton) and
-                          bool(m & (MOD.ControlModifier|MOD.AltModifier|MOD.MetaModifier)))
             if in_center:
                 if k==Key.Key_Escape:self.center.dismiss();return True
                 return button_space
