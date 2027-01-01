@@ -528,12 +528,14 @@ class Browser(QWidget):
         host=host.strip()
         if not any(c.isspace() for c in host):
             if re.search(r'[?#&][^\s=/?#&]+=',suffix):return True
-            if has_path and colon and '@' in authority:return True
-        if authority.endswith(' ') and suffix.startswith('/ '):return False
-        # A single email can be a search. With a path or port, keep the
-        # private address out of search even if the credentials are invalid.
+        # A lone email can be a search. A path or server port makes this
+        # an address even with a stray space next to the password or host.
         if '@' in authority:
-            return (has_path or ':' in authority) and not any(c.isspace() for c in authority)
+            login,_,server=authority.rpartition('@')
+            if has_path or ':' in server:
+                return not any(c.isspace() for c in login.partition(':')[0].strip())
+            return ':' in authority and not any(c.isspace() for c in authority)
+        if authority.endswith(' ') and suffix.startswith('/ '):return False
         # Keep incomplete IPv6 literals and private URI paths out of search.
         if authority.startswith('[') and ':' in authority:return True
         if has_path and authority.count(':')>1 and re.fullmatch(r'[a-f0-9:.]+',authority,re.I):return True
@@ -542,7 +544,11 @@ class Browser(QWidget):
             # an otherwise private link. Never repair or search it.
             return has_path and bool(re.search(r'\s[.\u3002\uff0e\uff61]|[.\u3002\uff0e\uff61]\s',host))
         if any(c.isspace() for c in port) and not port.strip().isdecimal():
-            return has_path and ('.' in host or host.casefold()=='localhost') and not port.startswith(' ')
+            # Keep a mistyped port on a local link private, but still
+            # accept a search such as 'node.js: fs/promises'.
+            if not has_path:return False
+            if host.casefold().removesuffix('.')=='localhost' or port.lstrip()[:1].isdecimal():return True
+            return '.' in host and (not port[0].isspace() or host.replace('.','').isdecimal())
         # A clock time like 12:30 is a search. Require a letter in a LAN name.
         if colon and has_path and re.fullmatch(r'[a-z][a-z0-9+.-]*',host,re.I):return True
         if port.isdecimal() and re.fullmatch(r'(?=[\w-]*[a-z])[\w-]+',host,re.I):return True

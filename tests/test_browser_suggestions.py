@@ -315,6 +315,10 @@ class BrowserSuggestions(TestCase):
                 for value in ('login..example.org/confirm?token=demo', 'name@host.example:8443/notes',
                               'user@example.org/private', 'git@github.com:user/private.git',
                               'user:pass word@example.com', 'foo.\texample.org?token=1234',
+                              'name: demo@intranet.example.org:8443', 'name@intranet.example.org: 8443',
+                              'name @intranet.example.org/private', 'name@ intranet.example.org/private',
+                              'localhost: 80x/reset/private', '10.0.0.2: 8O80/accounts/private',
+                              '10.0.0.2: bad port/accounts/private', 'intranet: 8080x/secret',
                               'www.example.org: 443/private', '192.168.0.5 :8080/secret',
                               'http ://host.example.org/private', 'foo.com\\path\\secret',
                               'https : //user:pass@host.example.org/payroll', 'custom+app:  //private/item',
@@ -383,6 +387,9 @@ class BrowserSuggestions(TestCase):
                          'https://user:demo@example.org/', 'http://name@example.org:8080/',
                          'https://@example.org/', 'https://bad host', 'https:///missing',
                          'https://[broken', 'https://example..org', 'https://example.org:bad',
+                         'name: demo@intranet.example.org:8443', 'name@host: 8443',
+                         'name @intranet.example.org/private', 'localhost: 80x/reset/private',
+                         '10.0.0.2: 8O80/accounts/private',
                          'localhost:65536/private', 'intranet:99999/private notes'):
                 with self.subTest(widget=type(field.window()).__name__, field=field.accessibleName(), text=text):
                     self.api.toast.reset_mock()
@@ -435,6 +442,8 @@ class BrowserSuggestions(TestCase):
             ('1..10', ENGINES['Google'] + '1..10'),
             ('example.com search test', ENGINES['Google'] + 'example.com%20search%20test'),
             ('find me@host.example', ENGINES['Google'] + 'find%20me%40host.example'),
+            ('contact: me@host.example', ENGINES['Google'] + 'contact%3A%20me%40host.example'),
+            ('node.js: fs/promises', ENGINES['Google'] + 'node.js%3A%20fs%2Fpromises'),
             ('12:30', ENGINES['Google'] + '12%3A30'),
         ]
         for name in ('address', 'new tab', 'Brave'):
