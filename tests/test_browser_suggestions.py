@@ -263,6 +263,90 @@ class BrowserSuggestions(TestCase):
         self.assertEqual(tabs.stack.currentWidget().urls, ['https://log.example.org'])
         self.api.rpc.assert_not_called()
 
+    def test_private_or_unsupported_addresses_never_become_searches(self):
+        from brave_tile import BraveTile
+        from window_links import WindowLinks
+
+        tabs = self.browser(onlineSuggestions=False)
+        external = self.browser(browser='System default')
+        # Construct the listener offline. Simulate a ready KWin only after setup.
+        self.api.host.links = links = WindowLinks(None)
+        links.live = links._watching = True
+        links._latest = '[]'
+        brave = self.browser(browser='Brave')
+        self.assertIsInstance(brave, BraveTile)
+        before = list(self.api.get('horizon.visits'))
+        for field in (tabs.address, tabs.stack.currentWidget().q, external.q, brave.q):
+            field.window().activateWindow()
+            app.processEvents()
+            for text in ('file:///home/me/private', 'ftP://user:demo@files.example.org/secret',
+                         'mailto:user@example.org', 'javascript:alert(1)', 'brave://settings',
+                         'sms:+15551234', 'geo:37,-122', 'tel: 12345', 'file: private notes',
+                         'custom+app://private/document', 'custom+app:?account=private',
+                         'file:/home/me/notes', '/home/me/Private Notes', '~/private',
+                         'data:text/plain,private', 'http:relative', 'name:demo@example.org',
+                         'https://user:demo@example.org/', 'http://name@example.org:8080/',
+                         'https://@example.org/', 'https://bad host', 'https:///missing',
+                         'https://[broken', 'https://example..org', 'https://example.org:bad',
+                         'localhost:65536/private', 'intranet:99999/private notes'):
+                with self.subTest(widget=type(field.window()).__name__, field=field.accessibleName(), text=text):
+                    self.api.toast.reset_mock()
+                    self.edit(field, text)
+                    QTest.keyClick(field.window().windowHandle(), Key.Key_Return)
+                    self.api.toast.assert_called_once()
+                    self.assertTrue(field.hasFocus())
+                    self.assertEqual(field.text(), text)
+                    self.api.rpc.assert_not_called()
+                    self.load.assert_not_called()
+        self.assertFalse(brave.pending.isActive())
+        self.assertEqual(self.api.get('horizon.visits'), before)
+
+    def test_addresses_and_search_operators_resolve_the_same_in_all_fields(self):
+        cases = [
+            ('localhost:3000/docs', 'https://localhost:3000/docs'),
+            ('[::1]:8443/path', 'https://[::1]:8443/path'),
+            ('intranet:8080', 'https://intranet:8080'),
+            ('log.example.org:8443/?q=a#b', 'https://log.example.org:8443/?q=a#b'),
+            ('mail.example.org:8080?to=a@b', 'https://mail.example.org:8080?to=a@b'),
+            ('mail.example.org?to=mailto:a@b', 'https://mail.example.org?to=mailto:a@b'),
+            ('intranet:8080#@user', 'https://intranet:8080#@user'),
+            ('log.example.org/help?next=https://example.org', 'https://log.example.org/help?next=https://example.org'),
+            ('http://127.0.0.1:8080/path', 'http://127.0.0.1:8080/path'),
+            ('https://example.org/user@site', 'https://example.org/user@site'),
+            ('site:example.org maps', ENGINES['Google'] + 'site%3Aexample.org%20maps'),
+            ('site:https://example.org', ENGINES['Google'] + 'site%3Ahttps%3A%2F%2Fexample.org'),
+            ('inurl:/blog/ python', ENGINES['Google'] + 'inurl%3A%2Fblog%2F%20python'),
+            ('inurl:?id=', ENGINES['Google'] + 'inurl%3A%3Fid%3D'),
+            ('before:2020', ENGINES['Google'] + 'before%3A2020'),
+            ('AFTER:2024', ENGINES['Google'] + 'AFTER%3A2024'),
+            ('JavaScript: promises and async', ENGINES['Google'] + 'JavaScript%3A%20promises%20and%20async'),
+            ('filetype:pdf', ENGINES['Google'] + 'filetype%3Apdf'),
+            ('weather: Oslo', ENGINES['Google'] + 'weather%3A%20Oslo'),
+            ('12:30', ENGINES['Google'] + '12%3A30'),
+        ]
+        for name in ('address', 'new tab', 'Brave'):
+            widget = self.browser(browser='Brave' if name == 'Brave' else 'Built-in tabs', onlineSuggestions=False)
+            for i, (text, expected) in enumerate(cases):
+                with self.subTest(field=name, text=text):
+                    if name == 'new tab':
+                        widget.new_tab()
+                    field = (widget.q if name == 'Brave' else widget.address if name == 'address'
+                             else widget.stack.currentWidget().q)
+                    self.api.rpc.reset_mock()
+                    self.edit(field, text)
+                    if i % 2:
+                        QTest.keyClick(widget.windowHandle(), Key.Key_Enter, Qt.KeyboardModifier.KeypadModifier)
+                    else:
+                        QTest.keyClick(widget.windowHandle(), Key.Key_Return)
+                    self.api.toast.assert_not_called()
+                    if name == 'Brave':
+                        self.api.rpc.assert_called_once()
+                        self.assertEqual(self.api.rpc.call_args.args[:2], ('web', {'url': expected, 'app': 'Brave'}))
+                    else:
+                        self.api.rpc.assert_not_called()
+                        self.assertEqual(widget.stack.currentWidget().urls[-1], expected)
+            widget.hide()
+
     def test_new_tab_clicks_history_and_address_bar_keeps_working_on_page(self):
         tabs = self.browser(onlineSuggestions=False)
         home = tabs.stack.currentWidget()

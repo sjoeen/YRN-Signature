@@ -5,7 +5,7 @@ import re
 import uuid
 from urllib.parse import quote, urlsplit
 
-from PyQt6.QtCore import Qt, QRectF, QPointF, QTimer, QDate, QTime, QSize, QMimeData
+from PyQt6.QtCore import Qt, QRectF, QPointF, QTimer, QDate, QTime, QSize, QMimeData, QUrl
 from PyQt6.QtGui import (QPainter, QPen, QColor, QBrush, QPixmap, QIcon, QPolygonF,
                          QLinearGradient, QRadialGradient, QPainterPath, QDrag, QShortcut, QKeySequence)
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
@@ -499,18 +499,50 @@ class Browser(QWidget):
 
     @staticmethod
     def valid(url):
+        if not isinstance(url,str) or not url.isprintable() or url!=url.strip():return False
         try:
             u=urlsplit(url)
-            return u.scheme in ('http','https') and u.hostname and not any(c.isspace() for c in u.netloc)
-        except (ValueError,TypeError,AttributeError):
+            _=u.port  # Reject malformed or out-of-range ports before navigation.
+            return bool(u.scheme in ('http','https') and u.hostname and u.username is None
+                        and '\\' not in u.netloc and not any(c.isspace() for c in u.netloc))
+        except ValueError:
             return False
 
+    @staticmethod
+    def submit_input(api,text,navigate):
+        """Resolve Horizon and address bar input without searching rejected addresses."""
+        text=text.strip()
+        if not text:return
+        # Only text before the path, query or fragment can contain credentials
+        # or a port. A link like host:8080?to=a@b has no user information.
+        authority=re.split(r'[/#?]',text,maxsplit=1)[0]
+        # Keep search operators ahead of ambiguous forms like host:port and
+        # scheme:/path. A topic followed by plain words can also be a search.
+        search=(re.match(r'(?:site|before|after|filetype|(?:all)?in(?:url|title|text)):',text,re.I) or
+                re.fullmatch(r'(?:https?|javascript|data|spotify):\s+[^\W\d_][\w -]*',text,re.I))
+        if (text.startswith(('/', '\\', './', '../', '~/')) or
+                re.match(r'[^:\s@]+:[^\s@]*@',authority) or
+                re.match(r'[a-z][a-z0-9+.-]*://',text,re.I)):
+            url=text
+        elif not search and (re.match(r'[a-z][a-z0-9+.-]*:[/\\?#]',text,re.I) or
+                re.match(r'(?:https?|file|ftps?|sftp|ssh|mailto|tel|sms|geo|javascript|data|blob|'
+                         r'about|brave|chrome|view-source|urn|magnet|spotify):',text,re.I)):
+            url=text
+        # A clock time like 12:30 is a search. Require a letter in a LAN name.
+        elif not search and re.fullmatch(
+                r'(?:localhost|[\w-]+(?:\.[\w-]+)+|\[[0-9a-f:.]+(?:%[\w.-]+)?\])(?::\S*)?|'
+                r'(?=[\w-]*[a-z])[\w-]+:[0-9]+',authority,re.I):
+            url='https://'+text
+        else:
+            engine=api.get('Browser',{}).get('engine','Brave')
+            url=ENGINES.get(engine,ENGINES['Brave'])+quote(text,safe='')
+        if not Browser.valid(url) or not QUrl(url).isValid():
+            api.toast('Use an HTTP or HTTPS address without a username or password.')
+            return
+        navigate(url)
+
     def submit(self):
-        s=self.q.text().strip()
-        if not s:return
-        if not self.valid(s) and not re.fullmatch(r'[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:[/?#]\S*)?',s):
-            s=ENGINES[self.engine.currentText()]+quote(s,safe='')
-        self.visit(s)
+        self.submit_input(self.api,self.q.text(),self.visit)
 
     def openLatest(self):
         if self.visits:self.visit(self.visits[0])

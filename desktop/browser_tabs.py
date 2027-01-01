@@ -1,8 +1,6 @@
 """Ion Horizon tabs. No user browser profile, remote debugging, or native JS bridge."""
-from urllib.parse import quote
-import re
 from common import *
-from personal import Browser, ENGINES, key, DEFAULT_SITES
+from personal import Browser, key, DEFAULT_SITES
 from browser_horizon import Horizon, APPS_ROW
 
 def _bindings_path():
@@ -43,6 +41,16 @@ def create(api):
 
 
 class TabStrip(QTabBar):
+    def __init__(self,parent=None):
+        super().__init__(parent)
+        self._close_target=None
+
+    def tabInserted(self,index):
+        super().tabInserted(index)
+        # A page can close itself or move between middle press and release.
+        # QTabBar keeps this identity with the tab as its index changes.
+        self.setTabData(index,object())
+
     def tabSizeHint(self,index):
         width=max(93,min(176,self.width()//max(1,self.count())))
         return QSize(width,36)
@@ -57,10 +65,19 @@ class TabStrip(QTabBar):
         self.setCurrentIndex((self.currentIndex()-delta)%self.count())
         e.accept()
 
-    def mouseReleaseEvent(self,e):
+    def mousePressEvent(self,e):
         if e.button()==Qt.MouseButton.MiddleButton:
             i=self.tabAt(e.position().toPoint())
-            if i>=0:self.tabCloseRequested.emit(i)
+            self._close_target=self.tabData(i) if i>=0 else None
+            e.accept()
+        else:super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self,e):
+        if e.button()==Qt.MouseButton.MiddleButton:
+            target,self._close_target=self._close_target,None
+            i=self.tabAt(e.position().toPoint())
+            if target is not None and i>=0 and self.tabData(i) is target:
+                self.tabCloseRequested.emit(i)
             e.accept()
         else:super().mouseReleaseEvent(e)
 
@@ -463,15 +480,7 @@ class Tabs(QWidget):
         self.submit_text(self.address.text())
 
     def submit_text(self,text):
-        url=text.strip()
-        if not url:return
-        if re.match(r'^[a-zA-Z][a-zA-Z0-9+.-]*://',url) and not Browser.valid(url):
-            self.api.toast('Use an HTTP or HTTPS address.')
-            return
-        if not Browser.valid(url) and not re.fullmatch(r'[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:[/?#]\S*)?',url):
-            engine=self.api.get('Browser',{}).get('engine','Brave')
-            url=ENGINES.get(engine,ENGINES['Brave'])+quote(url,safe='')
-        self.navigate(url)
+        Browser.submit_input(self.api,text,self.navigate)
 
     def preference(self,k):
         if k=='Browser':

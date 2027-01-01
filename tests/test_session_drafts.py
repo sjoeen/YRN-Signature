@@ -192,6 +192,72 @@ class SessionDrafts(TestCase):
         QTest.keyClicks(field, 's')
         self.assertEqual(field.text(), 'guides')
 
+    def test_middle_click_does_not_close_a_replacement_tab(self):
+        browser = self.browser()
+        self.web_page(browser)
+        browser.new_tab()
+        middle = browser.stack.currentWidget()
+        browser.new_tab()
+        last = browser.stack.currentWidget()
+        last.q.setText('Keep this search')
+        flush()
+        bar = browser.tabs
+        button = Qt.MouseButton.MiddleButton
+        point = bar.tabRect(1).center()
+        QTest.mousePress(bar, button, pos=point)
+        browser.close_tab(0)  # A background page requests its own close.
+        flush()
+        self.assertEqual(bar.tabAt(point), 1)
+        QTest.mouseRelease(bar, button, pos=point)
+        flush()
+        self.assertEqual(bar.count(), 2)
+        self.assertIs(browser.stack.currentWidget(), last)
+        self.assertEqual(last.q.text(), 'Keep this search')
+
+        # Closing the pressed tab by keyboard must not also close its successor.
+        browser.cycle(-1)
+        self.assertIs(browser.stack.currentWidget(), middle)
+        point = bar.tabRect(0).center()
+        QTest.mousePress(bar, button, pos=point)
+        QTest.keyClick(self.desk.windowHandle(), Qt.Key.Key_W, Qt.KeyboardModifier.ControlModifier)
+        flush()
+        self.assertTrue(sip.isdeleted(middle))
+        QTest.mouseRelease(bar, button, pos=point)
+        flush()
+        self.assertIs(browser.stack.currentWidget(), last)
+        self.assertEqual(last.q.text(), 'Keep this search')
+
+    def test_middle_click_follows_tab_identity_across_reordering(self):
+        browser = self.browser()
+        first = browser.stack.currentWidget()
+        browser.new_tab()
+        second = browser.stack.currentWidget()
+        flush()
+        bar = browser.tabs
+        button = Qt.MouseButton.MiddleButton
+        left, right = (bar.tabRect(i).center() for i in range(2))
+        QTest.mouseRelease(bar, button, pos=left)  # No matching press.
+        self.assertEqual(bar.count(), 2)
+        QTest.mousePress(bar, button, pos=left)
+        bar.moveTab(0, 1)
+        QTest.mouseRelease(bar, button, pos=left)
+        QTest.mousePress(bar, button, pos=left)
+        QTest.mouseRelease(bar, button, pos=right)
+        self.assertEqual(bar.count(), 2)
+        self.assertIs(browser.stack.currentWidget(), second)
+
+        QTest.mousePress(bar, button, pos=right)
+        bar.moveTab(1, 0)
+        QTest.mouseRelease(bar, button, pos=left)
+        flush()
+        self.assertTrue(sip.isdeleted(first))
+        self.assertIs(browser.stack.currentWidget(), second)
+        QTest.mouseClick(bar, button, pos=bar.tabRect(0).center())
+        flush()
+        self.assertTrue(sip.isdeleted(second))
+        self.assertEqual(bar.count(), 1)
+        self.assertEqual(browser.stack.currentWidget().q.text(), '')
+
     def test_background_close_keeps_fullscreen_page_and_edit(self):
         browser = self.browser()
         browser.new_tab()
