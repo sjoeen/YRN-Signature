@@ -6,6 +6,7 @@ import marshal
 import os
 from pathlib import Path
 import py_compile
+import shlex
 import shutil
 import sys
 import tarfile
@@ -105,6 +106,34 @@ class NextLogin(unittest.TestCase):
         self.assertEqual((self.target/'desktop.py').read_bytes(),self.new)
         deploy.exchange(self.previous,self.target)
         self.assertEqual((self.target/'ion_native.py').read_bytes(),self.old)
+
+    def test_late_autostart_leaves_running_workspace_and_queue_alone(self):
+        self.queue_live()
+        entry=next(p for p in self.launchers if p.parent.name=='autostart')
+        command=next(line[5:] for line in entry.read_text().splitlines() if line.startswith('Exec='))
+        for path,original in self.launchers.items():self.assertEqual(path.read_text(),original)
+        state=self.state.parent
+        group=f'0::/user.slice/user-1000.slice/user@1000.service/app.slice/{deploy.unit}\n'.encode()
+        with (state/'native.lock').open('a+b') as owner, \
+                patch.object(Path,'home',return_value=deploy.home), \
+                patch.object(sys,'argv',shlex.split(command)[2:]), \
+                patch.dict(os.environ,SYSTEMD_EXEC_PID=str(os.getpid())), \
+                patch.object(Path,'read_bytes',return_value=group), \
+                patch.object(ion_native,'activate_update') as activate, \
+                patch.object(ion_native,'run_desktop') as run:
+            fcntl.flock(owner,fcntl.LOCK_EX)
+            self.assertEqual(ion_native.main(),0)
+            self.assertEqual({p.name for p in state.iterdir()},{'native.lock','state.json'})
+            # The service can also arrive after an explicit request was queued.
+            for name in ('controls','reveal'):(state/name).touch()
+            self.assertEqual(ion_native.main(),0)
+            self.assertTrue((state/'controls').exists() and (state/'reveal').exists())
+            activate.assert_not_called()
+            run.assert_not_called()
+        self.assertEqual((self.target/'backend.py').read_bytes(),self.old)
+        self.assertTrue(self.saved.exists())
+        ion_native.activate_update(self.target)
+        self.assertEqual((self.target/'backend.py').read_bytes(),self.new)
 
     def test_damaged_staged_module_keeps_previous_desktop(self):
         self.queue_live()

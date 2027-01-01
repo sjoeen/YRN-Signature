@@ -52,6 +52,56 @@ class Startup(TestCase):
             self.assertEqual({p.name for p in state.iterdir()},{'native.lock',request})
             (state/request).unlink()
 
+    def test_autostart_is_only_the_direct_systemd_launch(self):
+        unit=rb'app-ion\x2dworkspace@autostart.service'
+        group=b'0::/user.slice/user-1000.slice/user@1000.service/app.slice/'+unit+b'\n'
+        pid=str(os.getpid())
+        state=self.home/'.local/state/ion'
+        state.mkdir(parents=True)
+        self.addCleanup(os.umask,os.umask(0o077))
+        with (state/'native.lock').open('a+b') as owner, \
+                patch.object(Path,'home',return_value=self.home), \
+                patch.object(subprocess,'check_output',side_effect=AssertionError('unexpected systemctl call')), \
+                patch.object(ion_native,'run_desktop') as run:
+            fcntl.flock(owner,fcntl.LOCK_EX)
+            for exec_pid,scope,args,expected in (
+                (pid,group,(),None),
+                (pid,group.rstrip()+b'/main.scope\n',(),None),
+                (pid,group,('--controls',),'controls'),
+                # A child launched from YRN's Terminal can inherit both environment and scope.
+                (str(os.getppid()),group,(),'reveal'),
+                (pid,group.replace(unit,b'app-other@autostart.service'),(),'reveal'),
+                (pid,group.replace(unit,b'other-'+unit),(),'reveal'),
+                (pid,group.replace(unit,f'app-ion-workspace-{os.getppid()}.scope'.encode()),(),'reveal'),
+            ):
+                with self.subTest(exec_pid=exec_pid,scope=scope,args=args), \
+                        patch.dict(os.environ,SYSTEMD_EXEC_PID=exec_pid), \
+                        patch.object(Path,'read_bytes',return_value=scope), \
+                        patch.object(sys,'argv',['ion_native.py','--desktop',*args]):
+                    self.assertEqual(ion_native.main(),0)
+                    requests={p.name for p in state.iterdir()}-{'native.lock'}
+                    for name in requests:(state/name).unlink()
+                    self.assertEqual(requests,{expected} if expected else set())
+            run.assert_not_called()
+
+    def test_direct_systemd_start_in_a_moved_scope(self):
+        pid=str(os.getpid())
+        scope=f'0::/user.slice/app.slice/app-ion-workspace-{pid}.scope/main.scope\n'.encode()
+        with patch.dict(os.environ,SYSTEMD_EXEC_PID=pid), \
+                patch.object(Path,'read_bytes',return_value=scope) as read, \
+                patch.object(subprocess,'check_output',return_value=pid.encode()+b'\n') as show:
+            self.assertTrue(ion_native._managed_autostart())
+            self.assertEqual(show.call_args.args[0],['/usr/bin/systemctl','--user','show',
+                             r'app-ion\x2dworkspace@autostart.service','-p','MainPID','--value'])
+            self.assertLess(show.call_args.kwargs['timeout'],1)
+            show.return_value=b'0\n'
+            self.assertFalse(ion_native._managed_autostart())
+            read.side_effect=OSError('procfs unavailable')
+            show.return_value=pid.encode()
+            self.assertTrue(ion_native._managed_autostart())
+            show.side_effect=subprocess.TimeoutExpired('show',.3)
+            self.assertFalse(ion_native._managed_autostart())
+
     def test_requests_belong_to_one_instance(self):
         state=self.home/'.local/state/ion'
         state.mkdir(parents=True)

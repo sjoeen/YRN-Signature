@@ -38,7 +38,29 @@ def handle_stop(app,surface):
     signal.signal(signal.SIGINT,schedule)
     signal.signal(signal.SIGTERM,schedule)
 
-def claim_instance(state,lock,controls):
+def _managed_autostart():
+    # Both installed launchers use --desktop. A later Plasma autostart must
+    # leave an already running workspace alone. Check the direct service PID
+    # as a terminal inside YRN can inherit both the environment and cgroup.
+    pid=str(os.getpid())
+    if os.getenv('SYSTEMD_EXEC_PID')!=pid:return False
+    unit=r'app-ion\x2dworkspace@autostart.service'
+    try:groups=Path('/proc/self/cgroup').read_bytes().splitlines()
+    except OSError:pass
+    else:
+        if any(unit.encode() in row.split(b'/') for row in groups):return True
+        scope=f'app-ion-workspace-{pid}.scope'.encode()
+        if not any(scope in row.split(b'/') for row in groups):return False
+    # Plasma can move the workspace into a separate application scope.
+    # Confirm ownership in that case without delaying normal launches.
+    import subprocess
+    try:
+        owner=subprocess.check_output(['/usr/bin/systemctl','--user','show',unit,'-p','MainPID','--value'],
+                                      stderr=subprocess.DEVNULL,timeout=.3)
+    except (OSError,subprocess.SubprocessError):return False
+    return owner.strip()==pid.encode()
+
+def claim_instance(state,lock,controls,live):
     """Start a fresh request queue or notify the owner of native.lock."""
     import fcntl
     # Keep the existing filenames for a running pre-update desktop. Serialize
@@ -49,6 +71,7 @@ def claim_instance(state,lock,controls):
         fcntl.flock(gate,fcntl.LOCK_EX)
         try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:
+            if live and not controls and _managed_autostart():return False
             (state/('controls' if controls else 'reveal')).touch()
             return False
         # A request left over after shutdown or a crash belongs to the old
@@ -179,7 +202,7 @@ def main():
     state.mkdir(parents=True,exist_ok=True,mode=0o700)
     controls='--controls' in sys.argv
     with (state/'native.lock').open('a+b') as lock:
-        if not claim_instance(state,lock,controls):return 0
+        if not claim_instance(state,lock,controls,live):return 0
         if live:activate_update(Path(__file__).resolve().parent)
         return run_desktop(home,state,live,controls)
 
