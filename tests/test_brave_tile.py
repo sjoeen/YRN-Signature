@@ -630,6 +630,92 @@ class BraveTiles(TestCase):
         self.links._move.assert_called_once_with({new['id']: 'minimize'})
         self.links.request_close.assert_not_called()
 
+    def test_queued_activation_cannot_reverse_a_newer_tile_minimize(self):
+        tile = self.open_browser()
+        new = window(1)
+        self.attach(tile, new)
+        self.links._set([dict(new, active=False)])
+        # A native activation was reported just before the widget's minus click.
+        # Processing its pending status from hideEvent must not re-enter arrange.
+        self.queue_status(new)
+        self.host.minimize('Browser')
+        self.links.snapshot_ids()
+        flush()
+        self.assertFalse(tile.isVisible())
+        self.assertEqual(self.host.minimized, {'Browser'})
+        self.links._move.assert_called_once_with({new['id']: 'minimize'})
+        self.queue_status(dict(new, title='New title'))
+        self.links.snapshot_ids()
+        self.assertFalse(tile.isVisible())
+        self.links.request_close.assert_not_called()
+
+    def queue_second_activation(self):
+        first = self.open_browser()
+        self.host.duplicate('Browser')
+        second = self.host.tiles['Browser#2'].body
+        one, two = window(1), window(2)
+        self.attach(first, one)
+        self.api.rpc.reset_mock()
+        self.attach(second, two)
+        QTest.qWait(110)  # Complete the initial focusing fit before either minimize.
+        self.host.minimize('Browser#2')
+        self.queue_status(dict(one, active=False), dict(two, active=False, minimized=True))
+        self.links.snapshot_ids()
+        self.links._move.reset_mock()
+        self.queue_status(dict(one, active=False), two)
+        return first, second
+
+    def test_queued_activation_of_a_different_copy_survives_minimize(self):
+        # The second window is becoming active just as the first one hides.
+        first, second = self.queue_second_activation()
+        self.host.minimize('Browser')
+        self.links.snapshot_ids()
+        flush()
+        self.assertFalse(first.isVisible())
+        self.assertTrue(second.isVisible())
+        self.assertEqual(self.host.minimized, {'Browser'})
+        self.assertEqual(self.host.current, 'Browser#2')
+        self.assertEqual(self.links._move.call_args_list[0], call({first.window_id: 'minimize'}))
+        # Layout settling may also refit the restored copy without taking focus.
+        for args, _ in self.links._move.call_args_list[1:]:
+            self.assertEqual(args[0], {second.window_id: self.links._box(second) + [False]})
+        self.links.request_close.assert_not_called()
+
+    def test_queued_activation_of_a_different_copy_cannot_undo_hide_all(self):
+        first, second = self.queue_second_activation()
+        self.host.hide_tiles()
+        self.links.snapshot_ids()
+        flush()
+        self.assertTrue(self.host.clean)
+        self.assertFalse(first.isVisible() or second.isVisible())
+        self.assertEqual(self.host.minimized, {'Browser#2'})
+        self.assertEqual(self.links._parked, {first.window_id, second.window_id})
+        self.host.hide_tiles()
+        self.assertTrue(first.isVisible())
+        self.assertFalse(second.isVisible())
+        self.assertEqual(self.links._parked, {second.window_id})
+        self.links.request_close.assert_not_called()
+
+    def test_native_reactivation_in_same_status_batch_restores_the_tile(self):
+        tile = self.open_browser()
+        new = window(1)
+        self.attach(tile, new)
+        self.queue_status(new)
+        self.links.snapshot_ids()
+        self.host.minimize('Browser')
+        self.assertFalse(tile.isVisible())
+        # KWin can minimize and reactivate Brave inside one 50 ms batch. The
+        # final record can be byte-for-byte identical to the original one.
+        self.queue_status(dict(new, active=False, minimized=True))
+        self.queue_status(new)
+        self.links.snapshot_ids()
+        self.assertTrue(tile.isVisible())
+        self.assertNotIn('Browser', self.host.minimized)
+        self.assertNotIn(new['id'], self.links._parked)
+        self.assertEqual(self.host.current, 'Browser')
+        self.links._move.assert_called_once_with({new['id']: 'minimize'})
+        self.links.request_close.assert_not_called()
+
     def test_fullscreen_uses_the_bound_widget_and_respects_display_preference(self):
         previous, new = window(1), window(2)
         self.links._set([previous])

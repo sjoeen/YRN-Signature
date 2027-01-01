@@ -113,9 +113,17 @@ function normalBraveFrame(w, rect) {
 }
 """
 
+# A newly mapped lock surface may be visible before KWin gives it focus.
+_HOME_LOCK="""
+function homeLocked() {
+    return workspace.activeWindow?.lockScreen || workspace.stackingOrder.some(w =>
+        w.lockScreen && !w.deleted && !w.hidden && !w.minimized);
+}
+"""
+
 # KWin delivers updates directly to this process's unique session-bus name.
 # The receiving object accepts status and focus notifications from the observer.
-_OBSERVE=_BRAVE_FRAME+'const braveIds='+json.dumps(_BRAVE)+';\n'+"""
+_OBSERVE=_HOME_LOCK+_BRAVE_FRAME+'const braveIds='+json.dumps(_BRAVE)+';\n'+"""
 let tucked = new Set();
 let switchingHome = false, shownHome = null;
 const output = function() {
@@ -148,7 +156,7 @@ const dialogStates = new Map();
 function recoverHome(w) {
     // KWin can give Home focus while a fullscreen player still covers every
     // pixel. A click on exposed desktop space must leave other windows alone.
-    if (!w || !homes.has(w) || w.deleted || !w.active || w.lockScreen || switchingHome) return;
+    if (!w || !homes.has(w) || w.deleted || !w.active || switchingHome || homeLocked()) return;
     const screen = w.output?.geometry;
     if (!screen) return;
     if (workspace.stackingOrder.some(c => {
@@ -192,7 +200,7 @@ function syncDialogs(clients, roots, selected) {
 function refocus(w) {
     // Changing a client's minimized state may have activated the locker.
     const active = workspace.activeWindow;
-    if (w.deleted || active?.lockScreen) return false;
+    if (w.deleted || homeLocked()) return false;
     if (active !== w) workspace.activeWindow = w;
     return w.active;
 }
@@ -241,7 +249,7 @@ function offerHome(w) {
         }
         if (w.objectName !== homeName + "-reveal") return;
         w.objectName = homeName;
-        if (!w.active || switchingHome) return;
+        if (!w.active || switchingHome || homeLocked()) return;
         // Minimizing a fullscreen client or its transient can briefly move
         // focus. Don't let that event undo a reveal in the middle of the loop.
         switchingHome = true;
@@ -291,7 +299,7 @@ workspace.windowActivated.connect(function(w) {
     shownHome = null;
     // A visible switcher checks the final focus and context itself. Neither
     // shortcut hints nor fullscreen recovery can bypass that decision.
-    if (homes.has(w) && w.objectName === homeName + "-cancel") {
+    if (homeLocked() || (homes.has(w) && w.objectName === homeName + "-cancel")) {
         callDBus(ION_BUS, ION_PATH, "org.ionworkspace.WindowObserver", "Activation", false);
         return;
     }
@@ -483,6 +491,7 @@ class WindowLinks(QObject):
         self._bound=weakref.WeakKeyDictionary()
         self._last={}
         self._parked=set()
+        self.parking_window=None
         self._pending_fit=weakref.WeakKeyDictionary()
         self._latest=""
         self._unlisted=set()
@@ -603,15 +612,15 @@ class WindowLinks(QObject):
                 self._launch_wait.start()
                 return True
         elif not self._watching:return False
-        code="""
+        code=_HOME_LOCK+"""
 const home = workspace.windowList().find(w => w.pid === ION_PID && !w.deleted &&
     w.objectName === "yrn-signature-home");
-if (home && !workspace.activeWindow?.lockScreen) {
+if (home && !homeLocked()) {
     if (ACTIVATE) {
         if (home.minimized) home.minimized = false;
-        if (!workspace.activeWindow?.lockScreen) workspace.activeWindow = home;
+        if (!homeLocked()) workspace.activeWindow = home;
     }
-    if (home.active) home.objectName = "yrn-signature-home-reveal";
+    if (home.active && !homeLocked()) home.objectName = "yrn-signature-home-reveal";
 }
 """
         try:
@@ -682,7 +691,10 @@ if (home && !workspace.activeWindow?.lockScreen) {
         if not self.live or len(text)>4_000_000:return
         # A second candidate can appear and disappear inside one batch. Keep
         # each observation while a launch is waiting for an unambiguous match.
-        if self._events.isActive() and getattr(self,'_brave_launch',None) is not None:
+        # Also keep the minimization that acknowledges a park. A quick native
+        # restore can otherwise leave the final status identical to the first.
+        if self._events.isActive() and (getattr(self,'_brave_launch',None) is not None or
+                (self._parked and any(w['id'] in self._parked and not w['minimized'] for w in self.windows))):
             self._events.stop()
             self._update()
         self._latest=text
@@ -773,7 +785,12 @@ if (home && !workspace.activeWindow?.lockScreen) {
         self.windows=[dict(w,minimized=False) if w['id'] in ids and w['minimized'] else w for w in self.windows]
 
     def park(self,wid):
-        if self._events.isActive():self.snapshot_ids()
+        if self._events.isActive():
+            # Observe Home's latest ownership before parking. The pending
+            # activation predates this hide and must not undo it synchronously.
+            self.parking_window=wid
+            try:self.snapshot_ids()
+            finally:self.parking_window=None
         if (self._known(wid) and wid not in self._parked and
                 any(w['id']==wid and (not w['minimized'] or w.get('tucked')) for w in self.windows)):
             if self._move({wid:'minimize'}):self._parked.add(wid)

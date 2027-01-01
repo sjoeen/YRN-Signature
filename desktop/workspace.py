@@ -111,13 +111,33 @@ class Workspace:
         active=next((w['id'] for w in self.links.windows if w['active'] and not w['minimized']),None)
         if active==self._active_window:return
         self._active_window=active
+        # A status flushed by hideEvent predates the current hide. A different
+        # copy may still need restoring, but only once arrange() has finished.
+        if not active or active==self.links.parking_window:return
+        if self.links.parking_window:
+            QTimer.singleShot(0,lambda:self._show_browser(active,deferred=True))
+        else:self._show_browser(active)
+
+    def _show_browser(self,active,*,deferred=False):
+        if deferred and (sip.isdeleted(self) or self._active_window!=active or active in self.links._parked):return
         key=self.browser_windows().get(active)
         if not key:return
+        # Hide widgets, maximize and a new layout also supersede a queued
+        # activation of another copy. Its already hidden tile got no hideEvent.
+        if deferred and (self.clean or key in self.parked or (self.full and self.full!=key)):
+            self.links.park(active)
+            return
         if key in self.minimized or self.clean or (self.full and self.full!=key):
             self.switch_to(key,focus=False)
         else:
             self.current=key
-            self.tiles[key].raise_()
+            self._raise_tile(key)
+
+    def _raise_tile(self,key):
+        # A native app takes focus outside Qt. When Home becomes active again,
+        # a covered Close button must no longer be its last keyboard target.
+        self.tiles[key].raise_()
+        self._clear_covered_focus()
 
     def window_list(self):
         grouped={}
@@ -187,7 +207,7 @@ class Workspace:
                 self.clean=False
                 if self.full:self.full=key
                 self.arrange()
-                self.tiles[key].raise_()
+                self._raise_tile(key)
                 return body.select(wid)
         return self.links.activate(wid)
 
@@ -203,7 +223,7 @@ class Workspace:
             self.clean=False
             if self.full:self.full=key
             self.arrange()
-            self.tiles[key].raise_()
+            self._raise_tile(key)
             if not self.tiles[key].body.select(record['id']):
                 self.toast('Unable to add this window. Try again from the desktop.')
             return
@@ -293,14 +313,14 @@ class Workspace:
         self.arrange(animated=focus)
         if not focus:
             # KWin has already activated this client. Never request focus back.
-            self.tiles[key].raise_()
+            self._raise_tile(key)
             return
         self.focus_tile(key)
         if key in self.linked:self.present_window(self.linked[key]['id'])
 
     def focus_tile(self,key):
         # Keep typing and header actions on the copy now in front.
-        self.tiles[key].raise_()
+        self._raise_tile(key)
         target=self.tiles[key].body
         if hasattr(target,'focus_browser') and target.focus_browser():return
         field=next((w for w in target.findChildren(QLineEdit) if w.isVisible() and w.isEnabled() and not w.isReadOnly()),None)

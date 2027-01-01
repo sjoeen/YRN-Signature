@@ -29,6 +29,7 @@ Item {
     property var tiles: []
     property int selection: -1
     property int previewDirection: 0
+    property var pendingSwipe: null
     property string expectedFocus: ""
     property rect area: Qt.rect(0, 0, 0, 0)
 
@@ -48,6 +49,9 @@ Item {
     }
 
     function dismiss() {
+        // KWin can keep sending progress and a final activation after the
+        // target disappeared or the desktop changed. Consume that gesture.
+        if (pendingSwipe) pendingSwipe.cancelled = true
         fade.stop()
         leaving = false
         origin = -1
@@ -102,6 +106,7 @@ Item {
 
     function drag(direction, progress) {
         if (!Number.isFinite(progress) || progress <= 0) return
+        if (pendingSwipe?.cancelled && pendingSwipe.direction === direction) return
         if (previewDirection !== direction || leaving) {
             if (progress < 0.035) return
             step(direction, true)
@@ -112,6 +117,7 @@ Item {
     }
 
     function cancel(direction) {
+        if (pendingSwipe?.direction === direction) pendingSwipe = null
         if (previewDirection !== direction) return
         previewDirection = 0
         hide.stop()
@@ -300,13 +306,21 @@ Item {
             w.lockScreen && !w.deleted && !w.hidden && !w.minimized)
     }
 
+    function sameTarget(preview, target) {
+        return !preview || (preview.id === String(target.internalId) && preview.output === target.output &&
+            preview.desktop === Workspace.currentDesktop && preview.activity === Workspace.currentActivity)
+    }
+
     function step(direction, previewOnly) {
+        const preview = previewOnly ? null : pendingSwipe
+        if (!previewOnly) pendingSwipe = null
+        if (preview && (preview.cancelled || preview.direction !== direction)) return dismiss()
         // Plasma uses this gesture for horizontal desktop navigation when
         // multiple desktops are configured. Leave that mapping alone.
         if (Workspace.desktops.length !== 1 || Workspace.isEffectActive("overview"))
             return dismiss()
         const active = Workspace.activeWindow
-        if (screenLocked()) return dismiss()
+        if (!Workspace.activeScreen || screenLocked()) return dismiss()
         const current = active ? String(active.internalId) : ""
         const order = []
         const live = new Map()
@@ -331,9 +345,16 @@ Item {
                           : (pos + direction + cycleIds.length) % cycleIds.length
         const target = live.get(cycleIds[i])
         if (!target) return dismiss()
+        // A switcher flag or a window's output can change without a removal
+        // signal. A quick swipe without a preview still works normally.
+        if (preview && (current !== expectedFocus || preview.screen !== Workspace.activeScreen ||
+                        !sameTarget(preview, target)))
+            return dismiss()
         if (previewOnly || previewDirection !== direction || leaving || selection !== i)
             beginMotion(pos, i)
         if (previewOnly) {
+            pendingSwipe = {direction, id:cycleIds[i], output:target.output, screen:Workspace.activeScreen,
+                            desktop:Workspace.currentDesktop, activity:Workspace.currentActivity}
             previous = current
             reset.restart()
             display(cycleIds, live, i, direction, current)
@@ -349,8 +370,9 @@ Item {
                 // Some KWin builds do not expose lockScreen on every window.
                 // Respect any focus handoff during the synchronous restore.
                 const currentFocus = Workspace.activeWindow
-                if ((currentFocus !== active && currentFocus !== target) ||
-                    screenLocked() || !eligible(target) || target.minimized) return dismiss()
+                if ((currentFocus !== active && currentFocus !== target) || selection < 0 ||
+                    screenLocked() || !eligible(target) || target.minimized ||
+                    !sameTarget(preview, target)) return dismiss()
             }
             Workspace.activeWindow = target
         }

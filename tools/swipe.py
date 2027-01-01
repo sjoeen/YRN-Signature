@@ -23,7 +23,7 @@ MARKER = '.yrn-managed'
 # The previously shipped package has a marker but no record of the QML hash.
 PREVIOUS_MAIN = '7860f4f20143efb02432332b0f666be95a314447623837c6213e76b49e4495ac'
 # Refresh after testing a new gesture implementation in KWin.
-RELEASE_MAIN = 'addd04c4ed3f8a2a3f64f441f5864a5a21e76fbf6cfa3fb4366a428179516648'
+RELEASE_MAIN = '479b5a77ada689a5b5198d91e72e61d2f7bae0d14885ff58e686b5b75157ab76'
 
 
 def get_key():

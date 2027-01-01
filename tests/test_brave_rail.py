@@ -11,9 +11,10 @@ os.environ.update(QT_QPA_PLATFORM='offscreen', DBUS_SESSION_BUS_ADDRESS='unix:pa
                   DBUS_SYSTEM_BUS_ADDRESS='unix:path=/nonexistent')
 os.environ.pop('ION_LIVE', None)
 
-from PyQt6.QtCore import QEvent, QPoint
+from PyQt6.QtCore import QEvent, QPoint, Qt
+from PyQt6.QtGui import QKeySequence
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QMenu
+from PyQt6.QtWidgets import QApplication, QMenu, QToolButton, QWidget
 from common import Api, STYLE, backend
 from desktop import Desktop
 from saved_groups import _available, restore_group
@@ -166,6 +167,56 @@ class BraveRail(TestCase):
         for args, _ in self.links._move.call_args_list:
             self.assertEqual(args[0], {self.wid: 'restore'})
         self.api.rpc.assert_not_called()
+
+    def check_covered_close(self, *, minimized=False, shortcut=False):
+        host = self.host
+        host.free = True
+        host.open('Focus', True)
+        for key in host.board:
+            host.bounds[key] = [.1, .1, .6, .65]
+        host.arrange()
+        host.switch_to('Browser')
+        self.attach(self.body, self.record)
+        if minimized:
+            host.minimize('Browser')
+        self.links._set([window(1, active=False, minimized=minimized)])
+        host.switch_to('Focus')
+        timer = host.tiles['Focus'].body
+        timer.action.click()
+        close, = [w for w in host.tiles['Focus'].head.findChildren(QToolButton) if w.accessibleName() == 'Close']
+        close.setFocus()
+        self.assertTrue(close.hasFocus())
+        if shortcut:
+            QTest.keySequence(host.windowHandle(), QKeySequence('Ctrl+Alt+Right'))
+        # While Brave owns keyboard focus, Home retains its last focus widget.
+        other = QWidget()
+        self.addCleanup(other.close)
+        other.show()
+        other.activateWindow()
+        app.processEvents()
+        self.assertIs(app.activeWindow(), other)
+        if not shortcut:
+            self.links._set([self.record])
+        self.assertEqual(host.current, 'Browser')
+        self.assertTrue(host._covered_control(close))
+        self.assertIsNot(host.focusWidget(), close)
+        self.links._set([window(1, active=False)])
+        host.activateWindow()
+        app.processEvents()
+        self.assertFalse(close.hasFocus())
+        QTest.keyClick(host.windowHandle(), Qt.Key.Key_Space)
+        self.assertIn('Focus', host.board)
+        self.assertTrue(timer.timer.isActive())
+        self.assertFalse(close.hasFocus())
+
+    def test_native_activation_disarms_covered_close(self):
+        self.check_covered_close()
+
+    def test_native_restore_disarms_covered_close(self):
+        self.check_covered_close(minimized=True)
+
+    def test_widget_shortcut_to_brave_disarms_covered_close(self):
+        self.check_covered_close(shortcut=True)
 
     def test_unpinned_browser_keeps_one_entry_when_app_metadata_changes(self):
         self.attach(self.body, self.record)

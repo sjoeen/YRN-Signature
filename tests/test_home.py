@@ -24,6 +24,7 @@ home_helpers = keyboard[keyboard.index('    function availableHome('):keyboard.i
 on_hiding = keyboard.split('onAboutToHide: {', 1)[1].split('\n    }', 1)[0]
 on_visible = keyboard.split('onVisibleChanged: {', 1)[1].split('\n    }', 1)[0]
 gestures = (swipe[swipe.index('function dismiss('):swipe.index('    Timer {', swipe.index('function dismiss('))]
+            + swipe.split('target: Workspace', 1)[1].split('\n    }', 1)[0]
             + swipe[swipe.index('function eligible('):swipe.index('    SwipeGestureHandler {')])
 
 model = """
@@ -122,8 +123,11 @@ function altTab(target, highlighted = target) {
 }
 function timer() { return {running:false, restart(){this.running=true}, stop(){this.running=false}} }
 const fade = timer(), hide = timer(), reset = timer(), logo = '', qsTr = s => s;
-let leaving = false, origin = -1, resetting = false, travel = 0, previewDirection = 0,
+let leaving = false, origin = -1, resetting = false, travel = 0, previewDirection = 0, pendingSwipe = null,
     expectedFocus = '', selection = -1, tiles = [], area, cycleIds = [], previous = '';
+const root = {get tiles() { return tiles }, get expectedFocus() { return expectedFocus }, dismiss};
+workspace.windowRemoved.connect(onWindowRemoved);
+workspace.windowActivated.connect(onWindowActivated);
 """
 
 
@@ -368,6 +372,121 @@ class Home(unittest.TestCase):
             expect(video.active && !video.minimized && video.fullScreen, 'video did not resume');
             expect(!editor.minimized && !hidden.changes, 'wrong windows restored');
             expect(shown === 1 && activations.pop() === false, 'wrong return signal');
+        """)
+
+    def test_closing_a_swipe_target_does_not_select_home(self):
+        self.check("""
+            install();
+            const peer = client('peer');
+            clients.splice(clients.indexOf(editor), 1);
+            clients.push(editor);
+            drag(1, 0.9);
+            expect(tiles[selection].id === 'peer', 'wrong preview');
+            clients.splice(clients.indexOf(peer), 1);
+            workspace.windowRemoved.fire(peer);
+            drag(1, 1);  // KWin can still report progress after dismissing the preview.
+            expect(!tiles.length, 'stale preview returned');
+            step(1);
+            expect(editor.active && !editor.changes && !shown, 'closed target became Home');
+            drag(1, 0.8);
+            step(1);
+            expect(home.active && editor.minimized && shown === 1, 'lost the next swipe');
+        """)
+
+    def test_swipe_cannot_retarget_another_context(self):
+        for change in (
+            "workspace.currentActivity = 'play'; onCurrentActivityChanged()",
+            "workspace.currentDesktop = 2; workspace.desktops = [2]; onCurrentDesktopChanged()",
+            "home.output = 2; onScreensChanged()",
+            "home.output = 2",  # A window can migrate without a screen being removed.
+            "workspace.activeWindow = client('peer')",
+        ):
+            with self.subTest(change=change):
+                self.check("""
+                    editor.onAllDesktops = home.onAllDesktops = true;
+                    const movie = client('movie', {activities:['play'], fullScreen:true});
+                    const away = client('away', {desktops:[2]});
+                    const other = client('other', {output:2, keepAbove:true});
+                    clients.splice(clients.indexOf(editor), 1);
+                    clients.push(editor);
+                    install();
+                    drag(-1, 0.9);
+                    expect(tiles[selection].id === home.internalId, 'wrong preview');
+                """ + change + """;
+                    const before = workspace.activeWindow;
+                    drag(-1, 1);
+                    step(-1);
+                    expect(workspace.activeWindow === before && !shown && !tiles.length &&
+                           !editor.changes && !movie.changes && !away.changes && !other.changes,
+                           'committed a stale swipe');
+                """)
+
+    def test_visible_locker_before_focus_blocks_home_and_restore(self):
+        self.check("""
+            const screen = workspace.activeScreen;
+            home.output = editor.output = screen;
+            const player = client('player', {pid:ION_PID, caption:'Fullscreen video',
+                fullScreen:true, output:screen, frameGeometry:screen.geometry});
+            const locker = client('locker', {lockScreen:true});
+            workspace.activeWindow = home;
+            install();
+            expect(!shown && !player.changes && !editor.changes, 'recovered Home through a visible lock');
+            workspace.activeWindow = editor;
+            workspace.activeWindow = home;
+            home.objectName = marker + '-reveal';
+            expect(activations.pop() === false && home.objectName === marker &&
+                   !shown && !player.changes && !editor.changes, 'revealed under a visible lock');
+            locker.hidden = true;
+            altTab(home);
+            expect(player.minimized && editor.minimized && shown === 1, 'missed unlocked Home');
+            locker.hidden = false;
+            workspace.activeWindow = editor;
+            expect(player.minimized && editor.minimized, 'restored under a visible lock');
+            workspace.activeWindow = locker;
+            locker.hidden = true;
+            workspace.activeWindow = editor;
+            expect(!player.minimized && !editor.minimized, 'lost restoration after unlocking');
+        """)
+
+    def test_swipe_rechecks_context_after_unminimize(self):
+        self.check("""
+            install();
+            const other = client('other', {activities:['play']});
+            home.minimizable = true;
+            home.minimized = true;
+            drag(-1, 0.8);
+            expect(tiles[selection].id === home.internalId, 'wrong preview');
+            onMinimize = w => {
+                if (w !== home) return;
+                workspace.currentActivity = 'play';
+                onCurrentActivityChanged();
+            };
+            step(-1);
+            expect(editor.active && !shown && !other.changes && !tiles.length,
+                   'focused Home after the restore changed activity');
+        """)
+
+    def test_repeated_fullscreen_returns(self):
+        self.check("""
+            const screen = workspace.activeScreen;
+            home.output = editor.output = screen;
+            const hidden = client('hidden', {minimized:true, output:screen});
+            const pin = client('pinned', {output:screen, keepAbove:true, skipSwitcher:true});
+            const player = client('player', {pid:ION_PID, caption:'Fullscreen video',
+                fullScreen:true, output:screen, frameGeometry:screen.geometry, transientFor:home});
+            workspace.activeWindow = player;
+            install();
+            for (let i = 1; i <= 30; ++i) {
+                if (i % 3 === 0) altTab(home);
+                else if (i % 3 === 1) { drag(-1, 0.8); step(-1); }
+                else workspace.activeWindow = home;
+                expect(home.active && shown === i && player.minimized && editor.minimized &&
+                       pin.minimized && !hidden.changes, 'failed to reveal Home on return ' + i);
+                if (i % 3 === 1) { drag(1, 0.8); step(1); }
+                else altTab(player);
+                expect(player.active && player.fullScreen && !player.minimized && !editor.minimized &&
+                       !pin.minimized && !hidden.changes, 'failed fullscreen return ' + i);
+            }
         """)
 
     def test_swipe_does_not_steal_focus_from_locker_during_restore(self):
@@ -728,12 +847,19 @@ class Home(unittest.TestCase):
             workspace.activeWindow = locked;
             launch();
             expect(locked.active && !editor.changes && !shown, 'launcher activated during lock');
-            // A regular Workspace can be minimized. The locker can take
-            // focus synchronously while KWin restores that window.
             workspace.activeWindow = editor;
-            locked.hidden = true;
             home.minimizable = true;
             home.minimized = true;
+            launch();
+            expect(editor.active && home.minimized && !shown, 'launcher restored behind a visible lock');
+            // A regular Workspace can be minimized. The locker can take
+            // focus synchronously while KWin restores that window.
+            locked.hidden = true;
+            onMinimize = w => { if (w === home) locked.hidden = false };
+            launch();
+            expect(editor.active && !shown, 'launcher took focus before the visible locker');
+            home.minimized = true;
+            locked.hidden = true;
             onMinimize = w => {
                 if (w !== home) return;
                 locked.hidden = false;

@@ -21,7 +21,7 @@ function qsTr(text){return text}
 var logo='file:///logo.png'
 var fade={running:false,stop:function(){this.running=false},restart:function(){this.running=true}}
 var origin=-1,travel=0,resetting=false,leaving=false
-var tiles=[],selection=-1,expectedFocus="",previewDirection=0,area=null
+var tiles=[],selection=-1,expectedFocus="",previewDirection=0,pendingSwipe=null,area=null
 var Qt={rect:function(x,y,w,h){return [x,y,w,h]}}
 var hide={running:false,stop:function(){this.running=false},restart:function(){this.running=true}}
 var cycleIds=[], previous="", reset={running:false,restart:function(){this.running=true}}
@@ -111,6 +111,15 @@ home.caption=''
 Workspace.stackingOrder=[home,b,a]
 Workspace.activeWindow=a
 reset.running=false
+drag(1,0.8)
+expect(tiles[selection].id===b.internalId,'wrong preview before task switcher change')
+b.skipSwitcher=true
+step(1)
+expect(!tiles.length && Workspace.activeWindow===a && home.objectName==='yrn-signature-home','retargeted disappearing app')
+b.skipSwitcher=false
+drag(-1,0.4)
+dismiss()
+cancel(-1)
 drag(-1,0.32)
 expect(tiles[selection].title==='Home' && tiles[selection].icon===logo && Workspace.activeWindow===a,'Home tile')
 cancel(-1)
