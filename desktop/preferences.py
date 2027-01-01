@@ -744,7 +744,8 @@ class Preferences(QWidget):
             self.jump('Edit sidebar pins',host.edit_pins,'pin')
             self.jump('App switches and startup',self.appControls,'Performance')
         elif n=='Startup apps':
-            self.toggle('Start with a clean desktop','cleanStartup',False,'Restore your saved board with Ctrl + Shift + Space.')
+            self.toggle('Start with a clean desktop','cleanStartup',False,
+                        f"Restore your saved board with {host.shortcuts.get('Hide widgets')}.")
             self.jump('App switches and startup',self.appControls,'Performance')
         elif n=='Date & time':
             self.clockFormat()
@@ -786,7 +787,8 @@ class Preferences(QWidget):
             self.section('Notifications')
             self.alerts()
         elif n=='Personalization':
-            self.toggle('Start with a clean desktop','cleanStartup',False,'Restore your saved board with Ctrl + Shift + Space.')
+            self.toggle('Start with a clean desktop','cleanStartup',False,
+                        f"Restore your saved board with {host.shortcuts.get('Hide widgets')}.")
             self.sidebarStyle()
             self.jump('Show sidebar' if host.railHidden else 'Hide sidebar',lambda:(host.close_panel(),host.toggle_rail()),'pin')
             self.toggle('Desktop clock','desktopClock',True,'Show the date and time when no widgets are open.')

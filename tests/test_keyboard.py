@@ -23,7 +23,7 @@ def rec(i,app='firefox',title=None):
 def start():
  global h,api,l,c
  api=Api(Path.home())
- if not api.data:api.data={'board':[], 'pins':['Browser','Notes','Files','Terminal'],'motion':False,'free':False}
+ api.data.update(board=[],pins=['Browser','Notes','Files','Terminal','Teams','Gmail'],motion=False,free=False)
  api.rpc=lambda *args:calls.append(args)
  h=desktop.Desktop(api);h.resize(1300,820);h.show();h.activateWindow();h.poll.stop()
  l=h.links;l.live=True;l._move=lambda v:moves.append(v.copy()) or True
@@ -105,6 +105,12 @@ def check_shortcuts():
   target.setFocus();QTest.keySequence(target,QKeySequence(sequence));wait()
  press(controls);assert c.isVisible() and c.page=='Controls' and not h.clean
  press(old,c.tabs['Apps']);assert c.page=='Controls'
+ press(hide,c.tabs['Controls']);assert c.isVisible() and not h.clean
+ repeat=QKeyEvent(QEvent.Type.KeyPress,Key.Key_C,MOD.ControlModifier|MOD.AltModifier,'',True)
+ QApplication.sendEvent(c.tabs['Controls'],repeat);assert c.isVisible()
+ QTest.keySequence(h.windowHandle(),QKeySequence(controls));wait()
+ assert not c.isVisible() and not h.clean
+ press(controls);assert c.isVisible()
  press('Meta+Space',c.tabs['Apps']);assert not c.isVisible()
  desk=next(b for b in h.buttons if b.name=='desk')
  for target in (h,desk,h.indicator):
@@ -114,6 +120,17 @@ def check_shortcuts():
  press('Space',h.restore);assert not h.clean
  press('Space',desk);assert h.clean
  press(hide,desk);assert not h.clean and not c.isVisible()
+ # Banners can already be visible when the Restore widgets button appears.
+ h.toast('Today  2 opened')
+ press(hide,desk)
+ assert h.status.isVisible() and not h.status.geometry().intersects(h.restore.geometry())
+ h.resize(870,620);wait()
+ h.toast('Another notification')
+ point=h.restore.mapTo(h,h.restore.rect().center())
+ assert h.childAt(point) is h.restore and not h.status.geometry().intersects(h.restore.geometry())
+ QTest.mouseClick(h.windowHandle(),Qt.MouseButton.LeftButton,pos=point);wait()
+ assert not h.clean
+ h.resize(1300,820);wait()
  press('Meta+Space',desk);assert c.isVisible() and c.page=='Controls'
  press('Esc',c.tabs['Controls']);assert not c.isVisible()
  def button(text):
@@ -126,10 +143,16 @@ def check_shortcuts():
  press(hide,fields['Controls']);assert not h.clean and h.panel
  click(button('Save'));assert h.panel and h.shortcuts['Controls']==controls
  press(old,fields['Controls']);assert fields['Controls'].keySequence()==QKeySequence(old)
+ press('Ctrl+Alt+H',fields['Hide widgets'])
  click(button('Save'));api.save()
  assert workspace_shortcuts(Api(Path.home()))['Controls']==old
  press(old,h.indicator);assert c.isVisible() and c.page=='Controls'
- press('Esc',c.tabs['Controls']);assert not c.isVisible()
+ press(controls,c.tabs['Controls']);assert c.isVisible()
+ press(old,c.tabs['Controls']);assert not c.isVisible() and not h.clean
+ for page in ('Personalization','Startup apps'):
+  h.settings(page);wait()
+  assert any(w.text()=='Restore your saved board with Ctrl+Alt+H.' for w in h.panel.findChildren(QLabel))
+  h.close_panel();wait()
  h.shortcut_panel();wait()
  click(button('Defaults'));click(button('Save'))
  assert h.shortcuts==DEFAULTS
@@ -178,6 +201,11 @@ def check_modal_controls():
  notes.editor.reject();wait()
  print('PASS separate Controls layer ignores modified Space during a modal edit and accepts plain Space')
 start()
+pins={b.name:b for b in h.buttons if b.pin}
+assert 'another widget' in pins['Notes'].toolTip() and 'another widget' in pins['Gmail'].toolTip()
+assert pins['Teams'].toolTip()=='Teams'
+QTest.mouseClick(pins['Teams'],Qt.MouseButton.MiddleButton)
+assert ('app',dict(name='Teams',action='start')) in calls and not h.board
 check_shortcuts()
 h.resize(352,488);wait(250)
 w=[rec(31),rec(32),rec(33),rec(34,'dolphin')]

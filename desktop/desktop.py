@@ -501,6 +501,10 @@ class Desktop(Workspace,Panels,QWidget):
             if k==Key.Key_Space and m==MOD.MetaModifier:self.center.toggle();return True
             if in_center:
                 if k==Key.Key_Escape:self.center.dismiss();return True
+                # Only the Controls shortcut can toggle its own panel here.
+                if QKeySequence(e.keyCombination())==QKeySequence(self.shortcuts['Controls']):
+                    if not e.isAutoRepeat():self.center.toggle()
+                    return True
                 return button_space
             if k==Key.Key_Escape:
                 if self.panel and isinstance(obj,QLineEdit) and obj.property('settingsSearch') and obj.text().strip():
@@ -577,6 +581,7 @@ class Desktop(Workspace,Panels,QWidget):
             y=8+i*step if i<split else h-8-step*(len(visible)-i)
             b.setGeometry(1,int(y),58,max(1,int(step)-2));b.show();b.update()
         self.restore.setVisible(self.clean);self.restore.adjustSize();self.restore.move((self.width()-self.restore.width())//2,self.height()-68)
+        if self.status.isVisible():self.place_status()
     def move_pin(self,n,i):
         if n in self.pins and 0<=i<len(self.pins):
             self.railPage=i//self.railSlots
@@ -584,15 +589,15 @@ class Desktop(Workspace,Panels,QWidget):
             for b in self.buttons:
                 if b.pin and b.name==n:b.setFocus();break
     def resizeEvent(self,e):
+        if getattr(self,'layoutFeedback',None):self.layoutFeedback.place()
         self.resize_workspace()
         if self.panel:self.place_panel()
-        if getattr(self,'layoutFeedback',None):self.layoutFeedback.place()
-        if self.status.isVisible():self.place_status()
         if not self.center.shell and self.center.isVisible():self.center.setGeometry(self.rect())
     def place_status(self):
         self.status.setMaximumWidth(max(180,self.width()-80))
         feedback=getattr(self,'layoutFeedback',None)
         bottom=feedback.y()-10 if feedback and feedback.isVisible() else self.height()-24
+        if self.clean:bottom=min(bottom,self.restore.y()-10)
         self.status.adjustSize();self.status.move((self.width()-self.status.width())//2,bottom-self.status.height())
     def toast(self,msg):
         self.status.setText(str(msg)[:174]);self.status.setWordWrap(True)

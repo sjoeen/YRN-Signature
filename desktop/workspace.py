@@ -179,7 +179,8 @@ class Workspace:
             if items:
                 names='\n'.join(str(w['title'])[:75] for w in items[:6])
                 b.setToolTip('Windows\n'+names.replace('<','‹')+'\nCtrl+wheel to switch supported app tabs')
-            elif b.pin:b.setToolTip(b.name+'   ·   Middle-click for another widget')
+            elif b.pin:
+                b.setToolTip(b.name+'   ·   Middle-click for another widget' if b.name in TILES else b.name)
             b.update()
 
     def duplicate(self,key):
