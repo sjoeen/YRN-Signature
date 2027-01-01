@@ -20,6 +20,7 @@ class Shade(QWidget):
     def __init__(self,h):
         super().__init__(h)
         self.h=h
+        self.focus_target=h._panel_focus()
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setObjectName('shade')
         self.setStyleSheet('#shade{background:rgba(9,6,18,148);}')
@@ -54,8 +55,21 @@ class Panels:
         r=QRect(QPoint(),size);r.moveCenter(self.rect().center());self.panel.setGeometry(r)
     def close_panel(self):
         if getattr(self,'layoutFeedback',None):self.layoutFeedback.dismiss()
-        if self.modal:self.modal.hide();self.modal.deleteLater()
+        if not self.modal:return
+        modal=self.modal
         self.panel=self.modal=None
+        target=modal.focus_target()
+        # A click on the shade can close Apps while Controls stays open.
+        # Let Controls return to the original editor when it closes later.
+        old=getattr(self.center,'return_focus',None)
+        if old is not None and not sip.isdeleted(old) and modal.isAncestorOf(old):
+            self.center.return_focus=target
+        # Restore before hiding. Qt's default next tab stop can be a
+        # different widget's header button, which Space would activate.
+        focused=self.focusWidget()
+        if focused is modal or modal.isAncestorOf(focused):
+            if not self._restore_control(target):self.area.setFocus()
+        modal.hide();modal.deleteLater()
     def settings(self,name='Home',instance=''):
         import preferences
         self.settings_key=instance
@@ -110,9 +124,11 @@ class Panels:
             elif has_draft(kind(key),body):
                 yield key
 
-    def _layout_focus(self):
-        """Remember the control and its owner for this layout's Undo."""
+    def _panel_focus(self):
+        """Remember the workspace control for dismissal and layout Undo."""
         original=self.focusWidget()
+        # Opening a panel dismisses the preview cards.
+        if self.shelf.isAncestorOf(original):original=self.shelf.anchor
         # Tab can move keyboard focus to another copy without changing current.
         owner=page=None
         if isinstance(original,QLineEdit):
@@ -122,24 +138,21 @@ class Panels:
         key=owner.name if owner is not None else ''
         name=original.accessibleName() if key else ''
 
-        def restore():
+        def target(*,undo=False):
             field=original
             tile=self.tiles.get(key)
             # Only a rebuilt tile needs a replacement editor. A surviving
             # browser may have closed the original tab and opened another.
-            if name and tile is not None and tile is not owner:
+            if undo and name and tile is not None and tile is not owner:
                 matches=[w for w in tile.body.findChildren(QLineEdit)
                          if w.accessibleName()==name and w.isVisible() and w.isEnabled()]
                 field=matches[0] if len(matches)==1 else None
             elif page is not None and tile is owner and tile.body.stack.currentWidget() is not page:
                 field=None  # The shared address bar now belongs to a different tab.
-            # Never send typing to another draft when a control disappeared
-            # or a resize left it underneath a different floating widget.
-            if not self._restore_control(field):self.area.setFocus()
-        return restore
+            return field
+        return target
 
     def layouts(self,message=''):
-        restore_focus=self._layout_focus()
         self.close_panel()
         self.timer.stop()
         self.status.hide()
@@ -179,7 +192,7 @@ class Panels:
                 if self.free:
                     for key in stacking:
                         if key in self.board:self.tiles[key].raise_()
-                restore_focus()
+                if not self._restore_control(focus_target(undo=True)):self.area.setFocus()
                 self.toast('Previous layout restored')
             apply(item)
             self.layoutFeedback=LayoutFeedback(self,item['name']+' applied',undo)
@@ -210,6 +223,7 @@ class Panels:
             name.setFocus()
         if self.linked and not message:message='Switching layouts detaches external windows'
         self.modal=Shade(self)
+        focus_target=self.modal.focus_target
         self.modal.setStyleSheet('#shade{background:rgba(9,6,18,58)}')
         self.panel=QuickSwitch(self,presets,use,save,message)
         self.place_panel()

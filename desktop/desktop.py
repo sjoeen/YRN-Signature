@@ -333,6 +333,7 @@ class Desktop(Workspace,Panels,QWidget):
         self.status.setStyleSheet('background:#352d49;border:1px solid #695985;border-radius:13px;padding:9px 16px')
         self.status.hide();self.timer=QTimer(self);self.timer.setSingleShot(True);self.timer.timeout.connect(self.status.hide)
         self.restore=simple('Restore widgets',self.hide_tiles,primary=True);self.restore.setParent(self)
+        self._hidden_focus=None
         self.start_links()
         self.shelf=StoryShelf(self)
         self.deskTime=DeskTime(self)
@@ -342,6 +343,7 @@ class Desktop(Workspace,Panels,QWidget):
         api.changed.connect(self.changed)
         self.poll=QTimer(self);self.poll.timeout.connect(self.take_notifications);self.poll.start(1650)
         self._space_chord=False
+        self._remap_pending=False
         q=QApplication.instance();q.installEventFilter(self)
         self.reconcile()
     def changed(self,key):
@@ -372,13 +374,34 @@ class Desktop(Workspace,Panels,QWidget):
         # Resizing, toggling the sidebar or sliding into a saved layout can
         # cover a previously exposed control, even partway through a motion.
         if self._covered_control(self.focusWidget()):self.area.setFocus()
-    def _restore_control(self,widget):
+    def _restore_control(self,widget,within=None):
         if widget is None or sip.isdeleted(widget):return False
         while widget.focusProxy() is not None:widget=widget.focusProxy()
+        if within is not None and widget is not within and not within.isAncestorOf(widget):return False
         if not widget.isVisible() or not widget.isEnabled():return False
         if self._covered_control(widget):return False
         widget.setFocus()
         return True
+    def _focus_in_panel(self,panel,focused,forward):
+        start=focused if focused is not None and panel.isAncestorOf(focused) else panel
+        nxt=start
+        while True:
+            nxt=nxt.nextInFocusChain() if forward else nxt.previousInFocusChain()
+            if nxt is start:
+                # Power options can replace every button in one event.
+                # Do not leave focus on a button queued for deletion.
+                if not start.isVisible() or not start.isEnabled():panel.setFocus()
+                return True
+            if (nxt is panel or not panel.isAncestorOf(nxt) or nxt.focusProxy() is not None
+                    or not nxt.isVisible() or not nxt.isEnabled() or not nxt.focusPolicy() & Qt.FocusPolicy.TabFocus):
+                continue
+            nxt.setFocus(Qt.FocusReason.TabFocusReason if forward else Qt.FocusReason.BacktabFocusReason)
+            # Manual traversal bypasses QScrollArea's focus scrolling.
+            parent=nxt.parentWidget()
+            while parent is not None and parent is not panel:
+                if isinstance(parent,QScrollArea):parent.ensureWidgetVisible(nxt)
+                parent=parent.parentWidget()
+            return True
     def focusNextPrevChild(self,forward):
         center=getattr(self,'center',None)
         if not center or sip.isdeleted(center):return super().focusNextPrevChild(forward)
@@ -387,7 +410,17 @@ class Desktop(Workspace,Panels,QWidget):
         # Hiding Controls also asks Qt for the next tab stop. Return to the
         # user's previous control instead of arming a random header button.
         if not center.isVisible() and center.isAncestorOf(start):
-            if self._restore_control(getattr(center,'return_focus',None)):return True
+            panel=self.panel if self.panel and self.panel.isVisible() else None
+            if not self._restore_control(getattr(center,'return_focus',None),panel):
+                (panel if panel is not None else self.area).setFocus()
+            return True
+        # Arrow keys on ordinary buttons also traverse Qt's focus chain.
+        # Keep them inside the open panel without intercepting arrows that
+        # menus, editors, grids and the layout picker handle themselves.
+        if center.isVisible() and center.isAncestorOf(start):
+            return self._focus_in_panel(center,start,forward)
+        if self.panel and self.panel.isVisible():
+            return self._focus_in_panel(self.panel,start,forward)
         if (not self.free or self.full) and not self.shelf.isVisible():
             return super().focusNextPrevChild(forward)
         # Skip controls covered by another floating tile, without moving the
@@ -479,21 +512,7 @@ class Desktop(Workspace,Panels,QWidget):
             active=self.center if in_center else self.panel
             if active and k in (Key.Key_Tab,Key.Key_Backtab) and m in (MOD.NoModifier,MOD.ShiftModifier):
                 backwards=k==Key.Key_Backtab or bool(m&MOD.ShiftModifier)
-                start=focused if focused is not None and active.isAncestorOf(focused) else active
-                nxt=start
-                while True:
-                    nxt=nxt.previousInFocusChain() if backwards else nxt.nextInFocusChain()
-                    if nxt==start:break
-                    if nxt.focusProxy() is not None:continue
-                    if active.isAncestorOf(nxt) and nxt.isVisible() and nxt.isEnabled() and nxt.focusPolicy() & Qt.FocusPolicy.TabFocus:
-                        nxt.setFocus(Qt.FocusReason.BacktabFocusReason if backwards else Qt.FocusReason.TabFocusReason)
-                        # Manual Tab traversal bypasses QScrollArea's focus scrolling.
-                        parent=nxt.parentWidget()
-                        while parent is not None and parent is not active:
-                            if isinstance(parent,QScrollArea):parent.ensureWidgetVisible(nxt)
-                            parent=parent.parentWidget()
-                        break
-                return True
+                return self._focus_in_panel(active,focused,not backwards)
             if (isinstance(obj,QKeySequenceEdit) or isinstance(focused,QKeySequenceEdit)
                     or (focused and isinstance(focused.parentWidget(),QKeySequenceEdit))):
                 if k==Key.Key_Escape and self.panel:self.close_panel();return True
@@ -581,6 +600,9 @@ class Desktop(Workspace,Panels,QWidget):
         for i,b in enumerate(visible):
             y=8+i*step if i<split else h-8-step*(len(visible)-i)
             b.setGeometry(1,int(y),58,max(1,int(step)-2));b.show();b.update()
+        # Widgets are still hidden at this point. Without the sidebar Qt has
+        # no next tab stop and can keep sending Space to the hidden button.
+        if not self.clean and self.focusWidget() is self.restore:self.area.setFocus()
         self.restore.setVisible(self.clean);self.restore.adjustSize();self.restore.move((self.width()-self.restore.width())//2,self.height()-68)
         if self.status.isVisible():self.place_status()
     def move_pin(self,n,i):
@@ -853,22 +875,41 @@ class Desktop(Workspace,Panels,QWidget):
         self.board=[];self.parked.clear();self.full='';self.clean=False;self.close_panel();self.reconcile()
     def hide_tiles(self):
         self.close_panel();self.clean=not self.clean
+        if self.clean:self._hidden_focus=self.focusWidget()
         self._keep_browsers_hidden(() if self.clean else (self.full,) if self.full else self.layout_board)
         self.arrange(True)
+        if self.clean:self.restore.setFocus()
+        else:
+            if not self._restore_control(self._hidden_focus):self.area.setFocus()
+            self._hidden_focus=None
     def closeEvent(self,e):
         # KWin sends a close request to the focused desktop layer on Alt+F4.
         # Let real application windows keep their normal close and save prompts.
         if (not getattr(self,'_service_stop',False) and hasattr(self,'_layer') and self.isVisible() and not QApplication.closingDown()
                 and not QApplication.instance().isSavingSession() and not sip.isdeleted(self.center)):
             e.ignore()
+            # Remapping Home after a separate Power layer steals keyboard
+            # focus from it. Open that layer last, unless the user has since
+            # opened or dismissed Controls.
+            power=None
+            if self.center.isVisible():self.center.dismiss()
+            elif self.center.shell:power=self.center.rev
+            else:self.center.show_power()
+            if self._remap_pending:return
+            self._remap_pending=True
             # The compositor retires this particular layer-surface on close.
             # Re-map with a fresh role so subsequent requests still arrive.
             def remap():
+                if sip.isdeleted(self):return
+                self._remap_pending=False
+                if (not self.isVisible() or getattr(self,'_service_stop',False) or
+                        QApplication.closingDown() or QApplication.instance().isSavingSession()):return
                 self.hide()
                 self.show()
+                if (power is not None and not sip.isdeleted(self.center)
+                        and self.center.rev==power and not self.center.isVisible()):
+                    self.center.show_power()
             QTimer.singleShot(0,remap)
-            if self.center.isVisible():self.center.dismiss()
-            else:self.center.show_power()
             return
         if not sip.isdeleted(self.center) and self.center.isVisible():self.center.dismiss()
         if getattr(self,'relay',None):self.relay.terminate()

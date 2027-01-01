@@ -157,6 +157,90 @@ def check_shortcuts():
  click(button('Defaults'));click(button('Save'))
  assert h.shortcuts==DEFAULTS
  print('PASS separate Controls and Hide widgets keys, saved overrides and legacy defaults')
+def check_panel_arrows():
+ # Use the window handle so every key reaches the actual new focus target.
+ win=h.windowHandle()
+ def send(seq):
+  QTest.keySequence(win,QKeySequence(seq));wait(2)
+  return app.focusWidget()
+ draft=h.tiles['Today'].body.input
+ draft.setFocus();QTest.keyClicks(draft,'Keep this draft')
+ query=send('Ctrl+K')
+ assert isinstance(query,QLineEdit) and h.panel.isAncestorOf(query)
+ send('Shift+Tab')
+ zoom=send('Shift+Tab')
+ more=send('Shift+Tab')
+ assert more.accessibleName()=='More options' and zoom.accessibleName()=='Maximize or restore'
+ # Right from More used to enter the rail, then the tile's Close button.
+ for seq,target in [('Right',zoom),('Left',more),('Right',zoom),('Up',more)]:
+  assert send(seq) is target
+ for _ in range(24):
+  assert h.panel.isAncestorOf(send('Right'))
+ assert query.hasFocus()
+ QTest.keyClicks(query,'Toda')
+ assert send('Left') is query and query.cursorPosition()==3
+ # Controls may cover an open panel. Dismissal must return to that panel.
+ more.setFocus()
+ assert c.isAncestorOf(send('Ctrl+Alt+C'))
+ assert send('Ctrl+Alt+C') is more
+ send('Esc')
+ assert not h.panel and draft.text()=='Keep this draft'
+ h.shortcut_panel();wait()
+ save=next(b for b in h.panel.findChildren(QPushButton) if b.text()=='Save')
+ save.setFocus()
+ assert h.panel.isAncestorOf(send('Right')) and send('Left') is save
+ send('Esc')
+ # Choosing an action replaces all the buttons. Keep focus on Cancel
+ # throughout that transition, including over another panel.
+ draft.setFocus()
+ query=send('Ctrl+K')
+ send('Alt+F4');send('Left')
+ assert send('Left').accessibleName()=='Shut down'
+ send('Space');wait()
+ cancel=one('Cancel');submit=one('Shut down')
+ assert cancel.hasFocus()
+ for seq,target in [('Left',submit),('Right',cancel),('Up',submit),('Down',cancel)]:
+  assert send(seq) is target
+ assert send('Esc') is query
+ send('Esc')
+ assert not h.panel and draft.text()=='Keep this draft'
+ print('PASS button arrows stay in Apps, shortcuts and power controls and preserve typing focus')
+def check_restore_focus():
+ win=h.windowHandle()
+ def send(seq):
+  QTest.keySequence(win,QKeySequence(seq));wait(2)
+ draft=h.tiles['Today'].body.input
+ draft.setFocus()
+ for sidebar in (False,True):
+  if h.railHidden==sidebar:send('Ctrl+Alt+S')
+  assert h.rail.isVisible()==sidebar
+  for restore in ('Ctrl+Shift+Space','Esc','Space'):
+   send('Ctrl+Shift+Space')
+   assert h.clean and h.restore.isVisible() and h.restore.hasFocus()
+   send(restore)
+   assert not h.clean and not h.restore.isVisible() and draft.hasFocus()
+   before=draft.text()
+   send('Space')
+   assert draft.text()==before+' ' and not h.clean and not c.isVisible()
+ print('PASS Hide widgets returns typing to the previous field with and without the sidebar')
+def check_missing_origin():
+ # Controls is nonmodal. The original field can end up behind a panel
+ # or disappear completely before the user dismisses Controls.
+ draft=h.tiles['Today'].body.input
+ draft.setFocus();c.open_page();wait()
+ h.apps();wait()
+ c.tabs['Controls'].setFocus()
+ QTest.keySequence(h.windowHandle(),QKeySequence('Esc'));wait()
+ assert not c.isVisible() and h.panel and h.panel.isAncestorOf(app.focusWidget())
+ h.close_panel()
+ draft.setFocus();c.open_page();wait()
+ h.remove('Today');wait()
+ assert sip.isdeleted(draft)
+ QTest.keySequence(h.windowHandle(),QKeySequence('Esc'));wait()
+ assert not c.isVisible() and h.area.hasFocus()
+ QTest.keySequence(h.windowHandle(),QKeySequence('Space'));wait()
+ assert not h.panel and not h.board and not c.isVisible()
+ print('PASS Controls skips missing or covered fields without arming an unrelated button')
 def check_modal_controls():
  # On Wayland the global shortcut opens a separate layer, still interactive
  # when a window-modal Notes editor blocks the desktop underneath.
@@ -200,6 +284,27 @@ def check_modal_controls():
  assert app.activeModalWidget() is notes.editor
  notes.editor.reject();wait()
  print('PASS separate Controls layer ignores modified Space during a modal edit and accepts plain Space')
+def check_layer_close():
+ # Simulate KWin closing the Home surface while Apps is still open.
+ h._layer=object()
+ h.apps();wait()
+ assert not h.close() and not h.close() and not c.isVisible()
+ wait()
+ assert h.isVisible() and h.panel and c.energy.isVisible()
+ assert not h.close() and not c.isVisible()
+ wait()
+ assert h.isVisible() and not c.isVisible()
+ # A new Controls request or a service stop supersedes pending Power.
+ assert not h.close()
+ c.open_page();c.dismiss();wait()
+ assert not c.isVisible()
+ h.close_panel()
+ assert not h.close()
+ h._service_stop=True
+ assert h.close()
+ wait()
+ assert not h.isVisible() and not c.isVisible()
+ print('PASS Power follows Home remapping and respects cancellation and shutdown')
 start()
 def rail_button(name):
  return next(b for b in h.buttons if b.name==name)
@@ -224,7 +329,9 @@ assert 'Schedule' in rail_button('Today').toolTip()
 l._set([])
 assert 'another widget' in rail_button('Browser').toolTip() and rail_button('Teams').toolTip()=='Teams'
 assert 'another widget' in rail_button('Today').toolTip()
-h.remove('Today');wait()
+check_panel_arrows()
+check_restore_focus()
+check_missing_origin()
 print('PASS pin hints and running titles survive shortcut saves and keyboard reordering')
 h.resize(352,488);wait(250)
 w=[rec(31),rec(32),rec(33),rec(34,'dolphin')]
@@ -251,5 +358,6 @@ key(b,Qt.Key.Key_Space);wait(210)
 assert_group(h.tiles['Window'].body,[ids[2],ids[0],ids[1],ids[3]],ids[0])
 print('PASS keyboard-only restore of four tabs with three same-app clients, wrong initial order and unique active ID on small screen')
 check_modal_controls()
+check_layer_close()
 stop()
 c.deleteLater();wait()

@@ -372,6 +372,16 @@ with tempfile.TemporaryDirectory() as home:
     QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Tab)
     assert app.focusWidget() is not None and not desk.area.hasFocus()
     assert not timer.isAncestorOf(app.focusWidget())
+    # Changing the stacking order while Apps is open can cover its origin.
+    desk.switch_to('Focus')
+    close.setFocus()
+    QTest.keySequence(desk.windowHandle(), QKeySequence('Ctrl+K'))
+    desk.switch_to('Terminal', focus=False)
+    assert desk.panel and terminal.isAncestorOf(desk.area.childAt(close.mapTo(desk.area, close.rect().center())))
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Escape)
+    assert desk.area.hasFocus()
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Space)
+    assert desk.tiles['Focus'] is timer and timer.body.timer.isActive()
     desk.dismiss_all()
     flush()
     print('PASS external activation cannot send Space through to an obscured timer')
@@ -424,7 +434,7 @@ with tempfile.TemporaryDirectory() as home:
     QTest.keySequence(desk.windowHandle(), QKeySequence('Ctrl+K'))
     assert desk.panel and not desk.shelf.isVisible()
     QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Escape)
-    assert not desk.panel
+    assert not desk.panel and draft.hasFocus()
 
     def reopen_previews():
         anchor.setFocus()
@@ -712,6 +722,59 @@ with tempfile.TemporaryDirectory() as home:
     click(notes.undoBtn)
     assert notes.items[0]['name'] == 'Keep this note'
     print('PASS modal note editor accepts spaces and keeps modified Space from deleting a note')
+
+    # With the sidebar hidden, Qt's automatic focus choice after closing Apps
+    # used to arm the first tile's "New widget" button.
+    desk.dismiss_all()
+    desk.toggle_rail()
+    desk.set_free(False)
+    api.set('Browser', dict(browser='Brave', onlineSuggestions=False,
+                            sites=[['Guide', 'https://guide.example.org']]))
+    desk.open('Focus', True)
+    desk.open('Browser', True)
+    desk.activateWindow()
+    flush()
+    field = desk.tiles['Browser'].body.q
+    click(field)
+    assert desk.railHidden and field.hasFocus()
+    QTest.keyClicks(field, 'guid')
+    assert field.suggestions.popup.isVisible()
+
+    def press(*sequences):
+        for sequence in sequences:
+            QTest.keySequence(desk.windowHandle(), QKeySequence(sequence))
+            flush()
+
+    press('Down', 'Ctrl+K', 'Ctrl+Alt+C', 'Esc')
+    assert desk.panel.findChild(QLineEdit).hasFocus() and not field.suggestions.popup.isVisible()
+    press('Esc', 'Space')
+    assert field.hasFocus() and field.text() == 'guid ' and desk.board == ['Focus', 'Browser']
+    # Dismiss the launcher underneath Controls first. Controls still owns
+    # the keyboard, but its return target must survive closing the launcher.
+    press('Ctrl+K', 'Ctrl+Alt+C')
+    corner = QPoint(desk.width() - 10, desk.height() - 10)
+    assert desk.childAt(corner) is desk.modal
+    QTest.mouseClick(desk.windowHandle(), Qt.MouseButton.LeftButton, pos=corner)
+    flush()
+    assert not desk.panel and desk.center.isAncestorOf(app.focusWidget())
+    press('Esc')
+    assert field.hasFocus()
+    press('Ctrl+K')
+    more = next(b for b in desk.panel.findChildren(QToolButton) if b.accessibleName() == 'More options')
+    next(a for a in more.menu().actions() if a.text() == 'Settings').trigger()
+    flush()
+    assert app.focusWidget().property('settingsSearch')
+    press('Esc')
+    assert field.hasFocus()
+    press('Ctrl+K', 'Ctrl+Alt+L', 'Esc')
+    assert field.hasFocus()
+    press('Ctrl+Alt+D', 'Ctrl+K')
+    assert desk.current == 'Browser#2' and desk.panel
+    desk.remove('Browser#2')
+    flush()
+    press('Esc', 'Space')
+    assert desk.area.hasFocus() and desk.board == ['Focus', 'Browser'] and field.text() == 'guid '
+    print('PASS dismissing Apps and replacement panels restores only a surviving, exposed editor')
 
     desk.close()
     desk.deleteLater()
