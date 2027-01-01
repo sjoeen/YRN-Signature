@@ -19,7 +19,7 @@ STATE=Path(os.environ.get('XDG_STATE_HOME') or HOME/'.local/state')/'yrn-appeara
 BACKUP=STATE/'initial.json'
 SWITCHER='kwin/tabbox/yrn-glass-home/contents/ui/main.qml'
 # Only upgrade an existing switcher with the QML tested for this release.
-SWITCHER_DIGEST='e0d13ab1f817d4ed71fec21ef20eaf1564cd138dfaabbcb71540107b551c1537'
+SWITCHER_DIGEST='6572883d6e2ae112dd28d498af83f0a7d7aba8b06acf4f8ebf4a37003c652bc5'
 KEYS={
     'kwinrc/org.kde.kdecoration2/library':'org.kde.kwin.aurorae',
     'kwinrc/org.kde.kdecoration2/theme':'org.yrn.signature.glass',
@@ -137,7 +137,7 @@ def check_copy(path,data,mode,expected=None):
 
 def update_switcher():
     """Refresh only managed Alt+Tab QML, without touching a running KDE session."""
-    from managed_update import replace_checked
+    from managed_update import matches,replace_checked
     check_path(BACKUP)
     if not BACKUP.is_file():raise RuntimeError('No managed appearance installation.')
     original=BACKUP.read_bytes()
@@ -208,12 +208,22 @@ def update_switcher():
             # replacements, and still attempt the other file after a conflict.
             failures=[]
             for dest,before,after,stage in reversed(changes):
-                if (stage/'new').exists():continue
                 try:
+                    draft=stage/'new'
+                    if os.path.lexists(draft) and os.path.samestat(draft.lstat(),prepared[dest]):continue
                     mode=installed[dest].st_mode & 0o777
-                    check_copy(stage/'old',before,mode)
+                    original_copy=stage/'old'
+                    restored=original_copy.lstat()
+                    check_copy(original_copy,before,mode,restored)
                     check_copy(dest,after,mode,prepared[dest])
-                    replace_checked(stage/'old',dest,after,before,prepared[dest])
+                    try:
+                        replace_checked(original_copy,dest,after,before,prepared[dest])
+                    except KeyboardInterrupt:
+                        # The helper may have exchanged the files back or
+                        # already committed the restore. Retry only our copy.
+                        if not matches(dest,before,restored):
+                            check_copy(original_copy,before,mode,restored)
+                            replace_checked(original_copy,dest,after,before,prepared[dest])
                     sync_directory(dest.parent)
                 except BaseException as exc:
                     failures.append(str(dest)+' ('+str(exc)+')')

@@ -150,6 +150,38 @@ with tempfile.TemporaryDirectory() as root:
                 assert switcher.read_bytes()==previous and theme.BACKUP.read_bytes()==record
                 assert set(switcher.parent.iterdir())=={switcher}
 
+            # A signal can arrive after renameat2 completed but before the
+            # helper unlinked the displaced file. Exercise both directions.
+            exchange=managed_update.exchange
+            for draft in ('new','old'):
+                for target in (switcher,theme.BACKUP):
+                    prior=snapshots()
+                    signals=[]
+                    def interrupt_exchange(source,dest):
+                        exchange(source,dest)
+                        if source.name==draft and dest==target and not signals:
+                            signals.append(dest)
+                            raise KeyboardInterrupt
+                    def force_rollback(path):
+                        sync(path)
+                        if draft=='old' and path==theme.STATE and theme.BACKUP.read_bytes()!=record:
+                            raise RuntimeError('trigger rollback')
+                    with (patch.object(managed_update,'exchange',side_effect=interrupt_exchange),
+                          patch.object(theme,'sync_directory',side_effect=force_rollback)):
+                        if draft=='old':
+                            refuse(theme.update_switcher,'trigger rollback')
+                        else:
+                            try:theme.update_switcher()
+                            except KeyboardInterrupt:pass
+                            else:raise AssertionError('Interruption ignored')
+                    assert signals==[target]
+                    backup,=snapshots()-prior
+                    assert (backup/'initial.json').read_bytes()==record
+                    assert (backup/'main.qml').read_bytes()==previous
+                    assert switcher.read_bytes()==previous and theme.BACKUP.read_bytes()==record
+                    theme.check_files(json.loads(record))
+                    assert set(switcher.parent.iterdir())=={switcher}
+
             # Even if the metadata was removed, replaced by a user, or cannot
             # be synced during rollback, still restore and sync the QML.
             for failure in ('none','missing','replacement','sync'):

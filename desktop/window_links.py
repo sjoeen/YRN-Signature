@@ -124,9 +124,16 @@ const output = function() {
     if (switchingHome) return;
     const rows = [];
     for (const w of workspace.windowList()) {
-        if (w.deleted || w.skipTaskbar || w.specialWindow || w.popupWindow ||
+        if (w.deleted || w.lockScreen || w.specialWindow || w.popupWindow ||
             !(w.normalWindow || w.dialog) || w.pid === ION_PID) continue;
-        rows.push(["0_"+String(w.internalId), String(w.caption || "").slice(0,512),
+        const id = "0_"+String(w.internalId);
+        // A window can rejoin the taskbar while Horizon is launching Brave.
+        // Reserve its ID without exposing any labels or sidebar actions.
+        if (w.skipTaskbar) {
+            rows.push([id]);
+            continue;
+        }
+        rows.push([id, String(w.caption || "").slice(0,512),
                    String(w.desktopFileName || ""), String(w.resourceClass || ""),
                    !!w.active, !!w.minimized, !!(w.normalWindow && !w.dialog && !w.transientFor),
                    tucked.has(String(w.internalId))]);
@@ -281,14 +288,14 @@ function restoreFromHome(w) {
 }
 workspace.windowActivated.connect(function(w) {
     if (!w || switchingHome) return;
-    // The switcher is restoring the original focus after Escape. Consume
-    // any short-tap hint without treating that focus as a Home request.
+    shownHome = null;
+    // A visible switcher checks the final focus and context itself. Neither
+    // shortcut hints nor fullscreen recovery can bypass that decision.
     if (homes.has(w) && w.objectName === homeName + "-cancel") {
         callDBus(ION_BUS, ION_PATH, "org.ionworkspace.WindowObserver", "Activation", false);
         return;
     }
     callDBus(ION_BUS, ION_PATH, "org.ionworkspace.WindowObserver", "Activation", homes.has(w));
-    shownHome = null;
     recoverHome(w);
     restoreFromHome(w);
 });
@@ -688,15 +695,15 @@ if (home && !workspace.activeWindow?.lockScreen) {
             result=[]
             unlisted=set()
             for item in rows:
-                if not isinstance(item,list) or len(item) not in (6,7,8) or not all(isinstance(x,str) for x in item[:4]):continue
-                entry=_record(item)
+                if not isinstance(item,list) or len(item) not in (1,6,7,8) or not all(isinstance(x,str) for x in item[:4]):continue
+                entry=None if len(item)==1 else _record(item)
                 if entry:result.append(entry)
                 elif _ID.fullmatch(item[0]):unlisted.add(item[0])
         except (ValueError,TypeError,RecursionError,RuntimeError):
             self._latest=""
             return
-        # A Wayland surface can acquire its app ID and title after mapping.
-        # It must already count as pre-existing before the next launch.
+        # A surface can join the taskbar or acquire its app ID after mapping.
+        # Count it as pre-existing even before the sidebar can display it.
         self._unlisted=unlisted
         self._set(result)
 
@@ -713,12 +720,16 @@ if (home && !workspace.activeWindow?.lockScreen) {
         items=list({record["id"]:record for record in items}.values())
         if items==self.windows:return
         restored={w['id'] for w in items if not w['minimized']}
-        self._parked.difference_update(w['id'] for w in self.windows if w['minimized'] and w['id'] in restored)
+        restored.intersection_update(w['id'] for w in self.windows if w['minimized'])
+        self._parked.difference_update(restored)
         self.windows=items
         ids={w['id'] for w in items}
         self._parked.intersection_update(ids)
         for widget,wid in list(self._bound.items()):
             if wid not in ids:self.unbind(widget)
+            # Home can restore a client in the background after its tile moved.
+            # Recheck the current binding and geometry after the change handlers.
+            elif wid in restored and not self._settle.isActive():self._settle.start(0)
         self.changed.emit()
 
     def for_app(self,name):
@@ -861,19 +872,25 @@ if (home && !workspace.activeWindow?.lockScreen) {
         if not self._known(wid):return False
         rect=self._box(widget)
         if not rect:return False
-        self._last[wid]=rect
         placed=self._move({wid:rect+[True]})
-        if placed:self._restored({wid})
+        if placed:
+            self._last[wid]=rect
+            self._restored({wid})
         return placed
 
     def _follow(self):
+        # KWin skips non-focusing moves while minimized. Leave the previous
+        # frame cached so a restore can apply the latest layout exactly once.
+        if self._events.isActive():self.snapshot_ids()
+        minimized={w['id'] for w in self.windows if w['minimized']}
         commands={}
         for widget,wid in list(self._bound.items()):
+            if wid in minimized:continue
             rect=self._box(widget)
             if rect and self._known(wid) and self._last.get(wid)!=rect:
                 commands[wid]=rect+[False]
-                self._last[wid]=rect
-        if commands:self._move(commands)
+        if commands and self._move(commands):
+            for wid,command in commands.items():self._last[wid]=command[:4]
 
     def _move(self,commands):
         try:

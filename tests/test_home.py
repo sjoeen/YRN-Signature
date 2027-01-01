@@ -96,7 +96,7 @@ workspace.activeWindow = editor;
 
 const Workspace = workspace, KWin = {Workspace};
 const switcher = {visible:false, cycle:0, selectedHomeId:'', previewHome:null, pendingHome:null,
-                  noModifierGrab:false};
+                  guardedHome:null, noModifierGrab:false};
 const loader = {object:{homeSelected:false}};
 let later = [], visible = false, homeId = '', startedOn = '';
 const Qt = {callLater: f => later.push(f), rect: () => ({})};
@@ -133,10 +133,11 @@ class Home(unittest.TestCase):
         source = '\n'.join([model, 'function install() {', wl._OBSERVE, '}',
                             home_helpers, 'function aboutToHide() {', on_hiding, '}',
                             'function visibilityChanged() {', on_visible, '}',
-                            gestures, scenario])
+                            gestures, scenario, ';activations;'])
         result = engine.evaluate(source, self.id())
         if result.isError():
             self.fail(result.toString() + '\n' + result.property('stack').toString())
+        return result.toVariant()
 
     def test_cancel_and_ordinary_focus(self):
         self.check("""
@@ -168,6 +169,10 @@ class Home(unittest.TestCase):
             altTab(home);
             expect(shown === 1 && home.active && editor.minimized && pin.minimized,
                    'explicitly reselected Home remained covered');
+            altTab(null, home);
+            expect(shown === 1, 'Escape dismissed the controls layer');
+            altTab(home);
+            expect(shown === 2, 'new Home selection omitted the controls notification');
             altTab(editor);
             expect(editor.active && !editor.minimized && !pin.minimized && pin.keepAbove &&
                    !hidden.changes, 'wrong windows restored');
@@ -231,6 +236,67 @@ class Home(unittest.TestCase):
                         expect(!shown && !editor.changes && !other.changes &&
                                !away.changes && !off.changes, 'stale selection hid windows');
                     """)
+
+    def test_visible_switcher_owns_fullscreen_and_shortcut_recovery(self):
+        links, script = self.links()
+        action = 'Walk Through Windows'
+        for change, scope in (
+            ('home.output = second', 'output:second, frameGeometry:second.geometry'),
+            ('workspace.currentDesktop = 2', 'desktops:[2]'),
+            ('workspace.currentActivity = "play"', 'activities:["play"]'),
+        ):
+            for full in (False, True):
+                with self.subTest(change=change, fullscreen=full):
+                    script.reset_mock()
+                    activations = self.check("""
+                        const first = workspace.activeScreen;
+                        const second = {geometry:{x:1280,y:0,width:1600,height:900}};
+                        home.output = editor.output = first;
+                        editor.activities = ["work"];
+                        const away = client("other", Object.assign({
+                            output:first, frameGeometry:first.geometry, fullScreen:""" +
+                            ('true' if full else 'false') + """
+                        }, {""" + scope + """}));
+                        install();
+                        showSwitcher();
+                        """ + change + """;
+                        hideSwitcher(home);
+                        flushCallbacks();
+                        expect(home.objectName === marker && !away.changes && !shown,
+                               'fullscreen recovery bypassed the switcher');
+                    """)
+                    # Replay the actual activation sent to the desktop. An
+                    # active or expired tap timer must not trigger a second
+                    # reveal after the grid has rejected this preview.
+                    self.assertEqual(len(activations), 1)
+                    for expired in (True, False):
+                        for release_first in (False, True):
+                            links._shortcut('kwin', action, 1)
+                            if expired: links._walk.stop()
+                            if release_first: links._walk_released('kwin', action, 2)
+                            links.receiver.Activation(activations[0])
+                            if not release_first: links._walk_released('kwin', action, 2)
+                            script.assert_not_called()
+
+    def test_visible_switcher_checks_blockers_after_activation(self):
+        self.check("""
+            const screen = workspace.activeScreen;
+            home.output = editor.output = screen;
+            const player = client('video', {output:screen, fullScreen:true, frameGeometry:screen.geometry});
+            install();
+            showSwitcher();
+            hideSwitcher(home);
+            const locker = client('locker', {lockScreen:true});
+            flushCallbacks();
+            expect(home.objectName === marker && !player.changes && !editor.changes && !shown,
+                   'revealed before the deferred lock check');
+            locker.hidden = true;
+            workspace.activeWindow = editor;
+            altTab(home);
+            expect(player.minimized && editor.minimized && shown === 1, 'missed valid Home');
+            altTab(editor);
+            expect(!editor.minimized && !player.minimized, 'failed to return');
+        """)
 
     def test_cancel_does_not_reactivate_stale_or_blocked_home(self):
         for change in (

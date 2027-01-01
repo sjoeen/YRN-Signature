@@ -28,6 +28,32 @@ def matches(path, data, expected):
         return False
 
 
+def _recover_exchange(draft, dest, new, prepared):
+    # A signal can arrive between renameat2 and the Python call returning.
+    # The original draft is still in place if the exchange never happened.
+    # Once unlinked, the caller's backup is the only remaining original.
+    if not os.path.lexists(draft) or matches(draft, new, prepared):
+        return
+    try:
+        if not matches(dest, new, prepared):
+            raise RuntimeError('Published file changed')
+        exchange(draft, dest)
+        # A second edit can race the swap back, just as it can the first swap.
+        if not matches(draft, new, prepared):
+            raise RuntimeError('Published file changed during recovery')
+    except BaseException as exc:
+        if not matches(draft, new, prepared):
+            # The caller removes the temporary staging area on exit.
+            folder = Path(tempfile.mkdtemp(dir=dest.parent, prefix='.yrn-conflict-'))
+            draft.rename(folder / dest.name)
+            raise RuntimeError(f'Concurrent change to {dest}. Displaced file saved in {folder}') from exc
+    fd = os.open(dest.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def replace_checked(draft, dest, old, new, expected):
     """Caller supplies a synced draft and syncs the parent after a successful swap."""
     prepared = draft.lstat()
@@ -37,22 +63,11 @@ def replace_checked(draft, dest, old, new, expected):
         raise RuntimeError(f'File changed before update of {dest}')
     # A final preflight read alone cannot protect a write made just before
     # the rename. Retain the displaced file until we have checked it as well.
-    exchange(draft, dest)
-    old_ok = matches(draft, old, expected)
-    new_ok = matches(dest, new, prepared)
-    if old_ok and new_ok:
-        draft.unlink()
-        return
-    if matches(draft, new, prepared):
-        raise RuntimeError(f'Could not exchange {dest}')
     try:
-        if not new_ok:
-            raise RuntimeError('Published file changed')
         exchange(draft, dest)
-    except BaseException as exc:
-        # The caller removes its temporary staging area. Keep the other
-        # writer's displaced file outside that area if we cannot swap back.
-        folder = Path(tempfile.mkdtemp(dir=dest.parent, prefix='.yrn-conflict-'))
-        draft.rename(folder / dest.name)
-        raise RuntimeError(f'Concurrent change to {dest}. Displaced file saved in {folder}') from exc
-    raise RuntimeError(f'Concurrent change preserved during update of {dest}')
+        if not matches(draft, old, expected) or not matches(dest, new, prepared):
+            raise RuntimeError(f'File changed during update of {dest}')
+        draft.unlink()
+    except BaseException:
+        _recover_exchange(draft, dest, new, prepared)
+        raise

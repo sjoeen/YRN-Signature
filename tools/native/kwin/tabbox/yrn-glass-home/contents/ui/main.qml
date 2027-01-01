@@ -15,6 +15,7 @@ KWin.TabBoxSwitcher {
     property int cycle: 0
     property var previewHome: null
     property var pendingHome: null
+    property var guardedHome: null
 
     function availableHome(context) {
         const home = context?.window
@@ -30,16 +31,31 @@ KWin.TabBoxSwitcher {
             (w.lockScreen || (w.modal && (w.pid === home.pid || w.transientFor === home))))
     }
 
+    function releaseHomeGuard() {
+        const home = switcher.guardedHome
+        switcher.guardedHome = null
+        if (home && !home.deleted && home.objectName === "yrn-signature-home-cancel")
+            home.objectName = "yrn-signature-home"
+    }
+
     onAboutToHide: {
         // The grid is gone by the deferred focus check. A click on a widget
         // after dismissing another tile must not count as selecting Home.
         switcher.selectedHomeId = loader.object?.homeSelected ? homeId : ""
+        if (!switcher.selectedHomeId) return
+        const home = switcher.previewHome?.window
+        if (!home || home.deleted || home.objectName !== "yrn-signature-home") return
+        // A visible switcher decides only after checking the final focus and
+        // context. Suppress fullscreen recovery and shortcut hints from the
+        // intervening activation, even when the preview is already stale.
+        const reselect = !switcher.noModifierGrab && homeId === startedOn &&
+            availableHome(switcher.previewHome) && KWin.Workspace.activeWindow === home
+        switcher.guardedHome = home
+        home.objectName = "yrn-signature-home-cancel"
         // KWin 6.7 consumes Escape before QML gets the key. When Home already
         // has focus, allow KWin's acceptance to activate it again. On Escape
         // no activation follows and we can restore focus without a reveal.
-        if (switcher.noModifierGrab || !switcher.selectedHomeId ||
-            homeId !== startedOn || !availableHome(switcher.previewHome) ||
-            KWin.Workspace.activeWindow !== switcher.previewHome.window) return
+        if (!reselect) return
         switcher.pendingHome = switcher.previewHome
         KWin.Workspace.activeWindow = null
         if (KWin.Workspace.activeWindow) switcher.pendingHome = null
@@ -48,6 +64,7 @@ KWin.TabBoxSwitcher {
     onVisibleChanged: {
         if (visible) {
             ++switcher.cycle
+            releaseHomeGuard()
             switcher.selectedHomeId = ""
             // A second switcher can open before the deferred focus check.
             // Keep any unresolved cancellation until that preview also ends.
@@ -68,7 +85,8 @@ KWin.TabBoxSwitcher {
             const before = startedOn
             const closing = switcher.cycle
             Qt.callLater(function() {
-                if (switcher.visible || closing !== switcher.cycle) return
+                if (!switcher || switcher.visible || closing !== switcher.cycle) return
+                releaseHomeGuard()
                 const active = KWin.Workspace.activeWindow
                 const pending = switcher.pendingHome
                 switcher.pendingHome = null
@@ -92,6 +110,7 @@ KWin.TabBoxSwitcher {
             })
         }
     }
+    Component.onDestruction: releaseHomeGuard()
     // Give each Alt+Tab cycle a complete new surface. Cached Plasma dialogs
     // can expose unpainted regions in a nested software compositor.
     currentIndex: (loader.object as GlassDialog)?.selectedIndex ?? currentIndex

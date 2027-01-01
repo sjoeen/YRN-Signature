@@ -56,6 +56,52 @@ class ManagedUpdate(unittest.TestCase):
                 self.publish()
         self.assert_original()
 
+    def test_interruption_just_after_exchange_restores_displaced_file(self):
+        exchange = managed_update.exchange
+        for data in (self.old, self.edit):
+            with self.subTest(data=data):
+                def interrupt(a, b):
+                    if swap.call_count == 1:
+                        b.write_bytes(data)
+                    exchange(a, b)
+                    if swap.call_count == 1:
+                        raise KeyboardInterrupt
+
+                with patch.object(managed_update, 'exchange', side_effect=interrupt) as swap:
+                    with self.assertRaises(KeyboardInterrupt):
+                        self.publish()
+                self.assertTrue(os.path.samestat(self.expected, self.dest.lstat()))
+                self.assertEqual(self.dest.read_bytes(), data)
+                self.assertEqual(self.draft.read_bytes(), self.new)
+
+    def test_edit_after_publication_survives_interruption(self):
+        exchange = managed_update.exchange
+
+        def interrupt(a, b):
+            exchange(a, b)
+            b.write_bytes(self.edit)
+            raise KeyboardInterrupt
+
+        with patch.object(managed_update, 'exchange', side_effect=interrupt):
+            with self.assertRaises(RuntimeError) as raised:
+                self.publish()
+        self.assertEqual(self.dest.read_bytes(), self.edit)
+        self.assert_recovery(self.old, raised.exception)
+
+    def test_second_edit_during_compensating_exchange_is_saved(self):
+        exchange = managed_update.exchange
+        later = b'my second edit'
+
+        def interleave(a, b):
+            b.write_bytes(self.edit if swap.call_count == 1 else later)
+            exchange(a, b)
+
+        with patch.object(managed_update, 'exchange', side_effect=interleave) as swap:
+            with self.assertRaises(RuntimeError) as raised:
+                self.publish()
+        self.assertEqual(self.dest.read_bytes(), self.edit)
+        self.assert_recovery(later, raised.exception)
+
     def test_exchange_returning_without_swapping_is_not_success(self):
         with patch.object(managed_update, 'exchange', return_value=None) as exchange:
             with self.assertRaises(RuntimeError):

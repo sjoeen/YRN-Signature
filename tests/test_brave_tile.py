@@ -14,6 +14,7 @@ os.environ.pop('ION_LIVE', None)
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, Qt
+from PyQt6.QtQml import QJSEngine
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QComboBox, QPushButton
 from common import Api, STYLE, backend
@@ -248,6 +249,46 @@ class BraveTiles(TestCase):
         if tile.settle.isActive():
             self.expire(tile.settle)
         self.links.bind.assert_not_called()
+        self.links._set([dict(old, active=False), new])
+        self.expire(tile.settle)
+        self.host.remove('Browser')
+        self.links.request_close.assert_called_once_with(new['id'])
+
+    def test_existing_window_returning_to_taskbar_is_not_a_new_launch(self):
+        tile = self.open_browser()
+        old, new = window(1), window(2)
+        engine = QJSEngine()
+
+        def observe(code):
+            result = engine.evaluate(code + '\nstatus')
+            self.assertFalse(result.isError(), result.toString())
+            self.links._receive(result.toString())
+            return json.loads(result.toString())
+
+        rows = observe("""
+            const ION_PID = 100, ION_BUS = 'test', ION_PATH = '/test';
+            function signal() {
+                const slots = [];
+                return {connect: f => slots.push(f), fire: () => slots.forEach(f => f())};
+            }
+            var old = {internalId: 'OLD_ID', pid: 200, caption: 'Private page',
+                       desktopFileName: 'brave-browser', normalWindow: true,
+                       skipTaskbar: true, skipTaskbarChanged: signal()};
+            const workspace = {windowList: () => [old], windowAdded: signal(),
+                               windowRemoved: signal(), windowActivated: signal()};
+            var status;
+            function callDBus(bus, path, iface, method, payload) {
+                if (method === 'Status') status = payload;
+            }
+        """.replace('OLD_ID', old['id'][2:]) + window_links._OBSERVE)
+        self.assertEqual(rows, [[old['id']]])
+        self.search(tile)(True, '')
+        self.assertEqual(self.links.windows, [])
+        self.assertFalse(self.links._known(old['id']))
+        observe('old.active = true; old.skipTaskbar = false; old.skipTaskbarChanged.fire();')
+        self.expire(self.links._events)
+        self.assertTrue(self.links._known(old['id']))
+        self.assertFalse(tile.settle.isActive())
         self.links._set([dict(old, active=False), new])
         self.expire(tile.settle)
         self.host.remove('Browser')

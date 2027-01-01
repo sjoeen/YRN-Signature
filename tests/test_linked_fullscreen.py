@@ -114,6 +114,36 @@ class LinkedFullscreen(TestCase):
         self.move()
         self.assertEqual(self.js('rect(a)'), [54, 63, 640, 400])
 
+    def test_normal_window_follows_tile_moved_while_minimized(self):
+        self.links._watching = True
+        self.js('a.moveable=a.resizeable=true')
+        self.assertTrue(self.links.fit(self.body))
+        self.move()
+        self.assertEqual(self.js('rect(a)'), BODY)
+        self.script.reset_mock()
+        # Home minimizes the client but leaves its tile available for editing.
+        # The status can still be in the 50 ms batch when the layout settles.
+        self.js('workspace.activeWindow=b; a.minimized=true; a.minimizedChanged.fire()')
+        self.links._receive(self.js('JSON.stringify(rows)'))
+        self.tile.move(100, 150)
+        self.body.resize(560, 260)
+        self.links._settle.stop()
+        self.links._settle.timeout.emit()
+        self.script.assert_not_called()
+        self.assertEqual(self.js('[rect(a),a.minimized]'), [BODY, True])
+        # Switching to another app restores Brave in the background. Its new
+        # frame must be applied without focusing it or requiring another move.
+        self.js('a.minimized=false; a.minimizedChanged.fire(); flush()')
+        self.links._receive(self.js('JSON.stringify(rows)'))
+        self.links.snapshot_ids()
+        self.assertTrue(self.links._settle.isActive())
+        self.links._settle.stop()
+        self.links._settle.timeout.emit()
+        self.move()
+        self.assertEqual(self.js('[rect(a),workspace.activeWindow===b]'), [[103, 226, 560, 260], True])
+        self.links._follow()
+        self.script.assert_called_once()
+
     def test_display_preference(self):
         self.host.api['Browser']['videoFullscreen'] = 'Fill display'
         self.js('change(a,true); flush()')
