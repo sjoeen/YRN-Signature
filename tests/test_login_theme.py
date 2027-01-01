@@ -493,6 +493,45 @@ class ThemeTest(unittest.TestCase):
         backend.setProperty('canSuspend', False)
         self.assertFalse(self.item('sleep').isEnabled())
 
+    def test_power_confirmation_stays_centered_and_reachable(self):
+        self.load(self.greeter)
+        power = self.item('power')
+        backend = self.item('mockSDDM')
+
+        def bounds(item):
+            return item.mapRectToScene(QRectF(0, 0, item.width(), item.height()))
+
+        def check_dialog():
+            self.assertTrue(power.property('visible'))
+            screen = bounds(self.root)
+            panel = bounds(power.property('background'))
+            self.assertTrue(screen.contains(panel), panel)
+            self.assertAlmostEqual(panel.center().x(), screen.center().x(), delta=1)
+            self.assertAlmostEqual(panel.center().y(), screen.center().y(), delta=1)
+            for name in ('cancel', 'confirm'):
+                button = self.item(name)
+                self.assertTrue(button.isVisible() and button.isEnabled())
+                self.assertTrue(panel.contains(bounds(button)))
+
+        for width, height in ((1600, 1000), (1920, 1080), (360, 800)):
+            self.view.resize(width, height)
+            self.wait_until(lambda: self.root.width() == width and self.root.height() == height)
+            self.mouse('powerOff')
+            with self.subTest(width=width, height=height):
+                check_dialog()
+            self.mouse('cancel')
+            self.assertFalse(power.property('visible'))
+            self.assertEqual(backend.property('powerCalls'), 0)
+        # Changing the output with the popup open must update its scaled position.
+        self.mouse('restart')
+        for screen in self.app.screens():
+            with self.subTest(display=screen.name()):
+                self.select_display(screen)
+                check_dialog()
+        self.mouse('confirm')
+        self.assertFalse(power.property('visible'))
+        self.assertEqual(backend.property('powerCalls'), 1)
+
     def select_display(self, screen):
         self.view.setScreen(screen)
         self.view.setPosition(screen.geometry().topLeft())

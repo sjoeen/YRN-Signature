@@ -725,9 +725,12 @@ Rectangle {
             restart = reboot
             open()
         }
-        anchors.centerIn: parent
         width: 470; height: 187
         scale: design.scale
+        // Keep the scaled bounds centered even if the output changes while open.
+        transformOrigin: Item.TopLeft
+        x: (root.width - width * scale) / 2
+        y: (root.height - height * scale) / 2
         modal: true
         focus: true
         onOpened: cancelButton.forceActiveFocus(Qt.TabFocusReason)
