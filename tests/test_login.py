@@ -299,6 +299,159 @@ class LoginTest(unittest.TestCase):
             self.assertTrue(p.backup.is_file())
             self.assertTrue(p.theme.is_dir())
 
+    def test_interrupted_exchange_keeps_displaced_settings(self):
+        initial = b'[KSplash]\nTheme=original\n'
+        first = b'[KSplash]\nTheme=editor\n'
+        later = b'[KSplash]\nTheme=later\n'
+        original = login.rename
+        for action in ('apply', 'restore'):
+            for conflict in ('interrupt', 'second-edit', 'published-edit', 'replace-identically'):
+                home = self.home/action/conflict
+                with (self.subTest(action=action, conflict=conflict),
+                      patch.dict(os.environ, XDG_CONFIG_HOME=str(home/'config'),
+                                 XDG_DATA_HOME=str(home/'data'), XDG_STATE_HOME=str(home/'state'))):
+                    p = login.Paths.splash()
+                    p.config.parent.mkdir(parents=True)
+                    p.config.write_bytes(initial)
+                    if action == 'restore':
+                        self.invoke(p)
+                    installed = p.config.read_bytes()
+                    prior = p.config.stat()
+                    displaced = []
+
+                    def race(src, dest, *, exchange=False):
+                        if exchange and src == p.config and not displaced:
+                            if conflict == 'replace-identically':
+                                replacement = self.home/'editor-save'
+                                replacement.write_bytes(installed)
+                                replacement.replace(src)
+                            else:
+                                src.write_bytes(first)
+                            displaced.append(src.stat())
+                            original(src, dest, exchange=True)
+                            if conflict == 'published-edit':
+                                src.write_bytes(later)
+                            if conflict in ('interrupt', 'published-edit'):
+                                raise KeyboardInterrupt
+                            return
+                        if exchange and dest == p.config and conflict == 'second-edit':
+                            dest.write_bytes(later)
+                        original(src, dest, exchange=exchange)
+
+                    with (patch.object(login, 'rename', race),
+                          self.assertRaises((RuntimeError, KeyboardInterrupt)) as failure):
+                        self.invoke(p, action)
+                    self.assertTrue(displaced)
+                    if action == 'apply' and conflict == 'replace-identically':
+                        self.assertFalse(p.backup.exists() or p.theme.exists())
+                    else:
+                        self.assertTrue(p.backup.exists() and p.theme.is_dir())
+                    if conflict == 'replace-identically':
+                        self.assertFalse(os.path.samestat(prior, p.config.stat()))
+                        self.assertTrue(os.path.samestat(displaced[0], p.config.stat()))
+                        self.assertEqual(p.config.read_bytes(), installed)
+                    else:
+                        self.assertEqual(p.config.read_bytes(), later if conflict == 'published-edit' else first)
+                    saved = list(p.config.parent.glob('.yrn-*/settings'))
+                    if conflict in ('second-edit', 'published-edit'):
+                        self.assertEqual(len(saved), 1)
+                        self.assertIn(str(saved[0]), str(failure.exception))
+                        self.assertEqual(saved[0].read_bytes(), first if conflict == 'published-edit' else later)
+                    else:
+                        self.assertEqual(saved, [])
+
+    def test_interrupted_selector_removal_preserves_edits(self):
+        p = self.greeter
+        self.invoke(p)
+        changed = b'[Theme]\nCurrent=custom\n'
+        original = login.rename
+
+        def race(src, dest, *, exchange=False):
+            if src == p.config:
+                src.write_bytes(changed)
+                original(src, dest)
+                raise KeyboardInterrupt
+            original(src, dest, exchange=exchange)
+
+        with patch.object(login, 'rename', race), self.assertRaises(KeyboardInterrupt):
+            self.invoke(p, 'restore')
+        self.assertEqual(p.config.read_bytes(), changed)
+        self.assertTrue(p.backup.is_file() and p.theme.is_dir())
+
+    def test_restore_keeps_reselected_theme_and_backup(self):
+        original = login.rename
+        for p in (self.greeter, self.splash):
+            for moment in (p.config, p.theme):
+                with self.subTest(config=p.config, moment=moment):
+                    self.invoke(p)
+                    backup = p.backup.read_bytes()
+                    theme = p.theme.stat()
+                    edit = self.home/'editor-save'
+                    edited = p.config.read_bytes() + b'# concurrent edit\n'
+                    edit.write_bytes(edited)
+                    edit.chmod(stat.S_IMODE(p.config.stat().st_mode))
+                    saved = edit.stat()
+
+                    def race(src, dest, *, exchange=False):
+                        original(src, dest, exchange=exchange)
+                        if src == moment:
+                            edit.replace(p.config)
+
+                    with patch.object(login, 'rename', race), self.assertRaisesRegex(
+                            RuntimeError, 'selector reappeared|still selected'):
+                        self.invoke(p, 'restore')
+                    self.assertTrue(os.path.samestat(p.config.stat(), saved))
+                    self.assertEqual(p.config.read_bytes(), edited)
+                    self.assertTrue(os.path.samestat(p.theme.stat(), theme))
+                    self.assertEqual(p.backup.read_bytes(), backup)
+                    self.assertFalse(list(p.theme.parent.glob('.yrn-*')))
+                    # Once the editor's selection is cleared, restore can finish.
+                    p.config.unlink()
+                    self.invoke(p, 'restore')
+                    self.assertFalse(p.theme.exists() or p.backup.exists())
+
+    def test_interrupted_theme_removal_keeps_package_for_retry(self):
+        p = self.greeter
+        self.invoke(p)
+        original = login.rename
+        theme = p.theme.stat()
+
+        def interrupt(src, dest, *, exchange=False):
+            original(src, dest, exchange=exchange)
+            if src == p.theme:
+                raise KeyboardInterrupt
+
+        with patch.object(login, 'rename', interrupt), self.assertRaises(KeyboardInterrupt):
+            self.invoke(p, 'restore')
+        self.assertTrue(os.path.samestat(p.theme.stat(), theme))
+        self.assertTrue(p.backup.is_file())
+        self.assertFalse(p.config.exists())
+        self.invoke(p, 'restore')
+        self.assertFalse(p.theme.exists() or p.backup.exists())
+
+    def test_second_save_during_selector_removal_keeps_both_edits(self):
+        p = self.greeter
+        self.invoke(p)
+        original = login.rename
+        first = b'[Theme]\nCurrent=first\n'
+        second = login.SELECTOR + b'# second save\n'
+
+        def race(src, dest, *, exchange=False):
+            if src == p.config:
+                src.write_bytes(first)
+                original(src, dest)
+                src.write_bytes(second)
+                raise KeyboardInterrupt
+            original(src, dest, exchange=exchange)
+
+        with patch.object(login, 'rename', race), self.assertRaises(login.SettingsConflict) as failure:
+            self.invoke(p, 'restore')
+        saved, = p.config.parent.glob('.yrn-*/settings')
+        self.assertIn(str(saved), str(failure.exception))
+        self.assertEqual(saved.read_bytes(), first)
+        self.assertEqual(p.config.read_bytes(), second)
+        self.assertTrue(p.backup.is_file() and p.theme.is_dir())
+
     def test_refuse_upgrade_and_wrong_profile(self):
         p = self.splash
         self.invoke(p)

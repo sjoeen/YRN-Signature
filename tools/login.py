@@ -136,37 +136,56 @@ def rename(source, dest, *, exchange=False):
         raise OSError(err, os.strerror(err), str(dest))
 
 
+class SettingsConflict(RuntimeError):
+    """A displaced file needs manual recovery. Leave the backup and theme intact."""
+
+
+def matches_file(path, expected, data):
+    try:
+        return expected is not None and os.path.samestat(path.lstat(), expected) and snapshot(path) == data
+    except (OSError, RuntimeError):
+        return False
+
+
 def replace(path, before, after, *, inode=None, prepared=None):
     """Publish all settings together. A racing writer's displaced file must match too."""
     check_dir(path.parent)
     stage = Path(tempfile.mkdtemp(dir=path.parent, prefix='.yrn-'))
     draft = stage/'settings'
-    displaced = False
+    discard = None
     try:
         if prepared is not None:
             rename(prepared, draft)
         elif after is not None:
             save(draft, content(after), after['mode'], after['gid'])
+        original = path.lstat() if before is not None else None
         if snapshot(path) != before:
             raise RuntimeError(f'Settings changed while staging {path}')
         if before is None:
             rename(draft, path)
         else:
-            rename(path, draft, exchange=after is not None)
-            displaced = True
+            # A signal can interrupt renameat2 after the kernel has moved the
+            # files. Only the verified draft is disposable until we commit.
+            discard = (draft.lstat() if after is not None else None, after)
             try:
-                if snapshot(draft) != before or (inode is not None and draft.lstat().st_ino != inode):
+                rename(path, draft, exchange=after is not None)
+                if not matches_file(draft, original, before) or (inode is not None and original.st_ino != inode):
                     raise RuntimeError(f'Settings changed while publishing {path}')
             except BaseException:
-                rename(draft, path, exchange=after is not None)
-                displaced = False
+                if (os.path.lexists(draft) and not matches_file(draft, *discard)
+                        and (after is None or matches_file(path, *discard))):
+                    rename(draft, path, exchange=after is not None)
+                    sync_dir(path.parent)
                 raise
-            displaced = False
+            discard = (original, before)
         sync_dir(path.parent)
     finally:
-        if not displaced:
-            draft.unlink(missing_ok=True)
-            stage.rmdir()
+        # A second writer may also have raced the compensating exchange.
+        if discard and os.path.lexists(draft) and not matches_file(draft, *discard):
+            raise SettingsConflict(f'Concurrent change to {path}. Displaced file saved at {draft}. '
+                                   'Review both paths before retrying.')
+        draft.unlink(missing_ok=True)
+        stage.rmdir()
 
 
 def valid_png(data):
@@ -374,6 +393,17 @@ def verify(paths, record):
     check_theme(paths.theme, paths.system, record)
 
 
+def check_deselected(paths):
+    if paths.system:
+        sddm_defaults(paths, restoring=True)
+        # The drop-in scan skips our selector. A simultaneous editor save can
+        # recreate it even after the original file was successfully removed.
+        if snapshot(paths.config) is not None:
+            raise RuntimeError('SDDM selector reappeared. Keeping the selector, theme and backup.')
+    elif effective('Theme') == SPLASH:
+        raise RuntimeError('Splash still selected. Keeping the theme and backup.')
+
+
 def restore(paths, record, backup):
     """Deselect first. Leave conflicting edits and the backup for manual recovery."""
     before, after = record['before'], record['after']
@@ -395,24 +425,23 @@ def restore(paths, record, backup):
                     raise RuntimeError('KSplash selection changed. Keeping the settings and backup.')
                 data = splash_lines(content(current), updates)
                 replace(paths.config, current, updated(current, data))
-    if paths.system:
-        sddm_defaults(paths, restoring=True)
-    elif effective('Theme') == SPLASH:
-        raise RuntimeError('Splash still selected. Keeping the theme and backup.')
+    check_deselected(paths)
     check_path(paths.theme)
     if paths.theme.exists():
         check_theme(paths.theme, paths.system, record)
         stage = Path(tempfile.mkdtemp(dir=paths.theme.parent, prefix='.yrn-'))
         removed = stage/'theme'
         try:
-            rename(paths.theme, removed)
             try:
+                rename(paths.theme, removed)
                 check_theme(removed, paths.system, record)
+                check_deselected(paths)
             except BaseException:
-                rename(removed, paths.theme)
+                if os.path.lexists(removed):
+                    rename(removed, paths.theme)
                 raise
         finally:
-            if not removed.exists():
+            if not os.path.lexists(removed):
                 stage.rmdir()
         shutil.rmtree(stage)
         sync_dir(paths.theme.parent)
@@ -459,6 +488,8 @@ def install(paths, files, record):
                 raise RuntimeError('Settings changed during installation.')
             replace(paths.config, settings['before'], settings['after'], prepared=selector)
             verify(paths, record)
+        except SettingsConflict:
+            raise
         except BaseException:
             # A failed exchange or NOREPLACE may mean another writer won.
             # Never undo their edits, even if their selected values match ours.
