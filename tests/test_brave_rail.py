@@ -82,7 +82,10 @@ class BraveRail(TestCase):
 
     def attach(self, body, record):
         self.launch(body)(True, '')
-        self.links._set([dict(w, active=False) for w in self.links.windows] + [record])
+        others = [dict(w, active=False) for w in self.links.windows]
+        marker = 'YRN-' + self.api.rpc.call_args.args[1]['launch_id']
+        self.links._set(others + [dict(record, title=marker)])
+        self.links._set(others + [record])
         self.assertTrue(body.settle.isActive())
         body.settle.stop()
         body.settle.timeout.emit()

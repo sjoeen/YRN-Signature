@@ -6,7 +6,11 @@ The desktop includes local pages for the 34 settings topics. The **Open in syste
 
 Choose **Settings → Widgets → Browser**. With no saved browser choice, the live workspace prefers Brave if installed and falls back to built-in tabs. Reopen the widget after changing browsers. The search engine is a separate setting. For example, selecting Brave Search alone leaves built-in tabs on their own Chromium profile.
 
-With Brave selected, a search or shortcut in Horizon requests a new native window. YRN fits that window below the widget header. Use Brave’s own address bar, tabs and Shields from there. If several windows open together, YRN leaves them separate. Right-click the sidebar group and choose **Fit to widget** for the desired window. When Home reveals the tile behind Brave, use **Return to Brave** or **Detach window**. Closing the widget asks its attached Brave window to close. Detaching keeps it running.
+With Brave selected, a search or shortcut in Horizon requests a new native window. YRN fits that window below the widget header. Use Brave’s own address bar, tabs and Shields from there. When Home reveals the tile behind Brave, use **Return to Brave** or **Detach window**. Closing the widget asks its attached Brave window to close. Detaching keeps it running.
+
+To recognize the right window even when others open at the same time, YRN first opens a local page with a unique title. The page redirects to the requested site without sending a referrer. Brave can retain this `data:` URL, including an encoded copy of the destination, in the browser profile. You may see it in History if the site fails to load.
+
+If YRN can’t identify the new window, it leaves it separate. Right-click its sidebar group and choose **Fit to widget** to place it manually. This also works for sandboxed browser packages and unusually long URLs.
 
 The Horizon search field and built-in address bar match shortcuts and recent visits locally. Use **↑**, **↓** and **Enter** to choose a result or **Esc** to dismiss. For online matches, use **Enable … suggestions** below the field or turn on **Online search suggestions** in Browser settings. This shares eligible partial searches with the selected engine while you type, including after switching engines. Horizon filters obvious addresses and sensitive text but cannot recognize every private term. Online suggestions stay in memory. Brave’s own address bar follows Brave’s settings.
 

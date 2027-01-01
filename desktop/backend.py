@@ -36,7 +36,27 @@ def default_browser():
     if DEV:return 'System default'
     return 'Brave' if browser_available('Brave') else 'Built-in tabs'
 
-def website(url,app='System default',new_window=False):
+def _brave_start(url,launch_id):
+    # Brave shares a process across windows. The temporary title identifies
+    # only this launch to KWin. Keep the handoff local with no listening port
+    # or temporary files. The target stays in quoted HTML attributes, never JS.
+    import base64,html
+    dest=html.escape(url,quote=True)
+    page=f"""<!doctype html>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<title>YRN-{launch_id}</title>
+<noscript><meta http-equiv="refresh" content="1;url={dest}"></noscript>
+<a href="{dest}" rel="noreferrer">Open in Brave</a>
+<script>document.links[0].hidden = true; setTimeout(() => location.replace(document.links[0].href), 260)</script>
+"""
+    return 'data:text/html;charset=utf-8;base64,'+base64.b64encode(page.encode()).decode('ascii')
+
+def website(url,app='System default',new_window=False,launch_id=None):
+    if launch_id is not None and (app!='Brave' or new_window is not True
+            or not isinstance(launch_id,str) or not re.fullmatch('[0-9a-f]{32}',launch_id)):
+        raise ValueError('Invalid Brave window request')
     if not isinstance(url,str):raise ValueError('Invalid link')
     parts=urlsplit(url)
     if parts.scheme not in ('http','https'):raise ValueError('Invalid link')
@@ -54,6 +74,16 @@ def website(url,app='System default',new_window=False):
         if app=='Brave' and new_window is True:
             flags.append('--new-window')
             if os.getenv('XDG_SESSION_TYPE')=='wayland':flags.append('--ozone-platform=wayland')
+        if launch_id is not None:
+            # Keep long URLs within Linux's argument limit. Sandboxed browser
+            # packages may filter non-HTTP launch arguments. Leave these to
+            # manual fitting rather than risk losing or misidentifying a tab.
+            separate=WIN or Path(target).name=='com.brave.Browser' or '/snap/' in target
+            page=None if separate or len(url)>45000 else _brave_start(url,launch_id)
+            if not page or len(page)>120000:
+                launch(target,*flags,url)
+                return 'separate'
+            url=page
         launch(target,*flags,url)
     elif WIN: os.startfile(url)
     else: launch('xdg-open',url)

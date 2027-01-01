@@ -1,6 +1,8 @@
 """Fit a newly requested native Brave window inside its Horizon tile on KWin."""
+from uuid import uuid4
+
 from PyQt6 import sip
-from PyQt6.QtCore import QObject, Qt, QTimer
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QFrame, QVBoxLayout
 
 from common import simple
@@ -8,31 +10,27 @@ from personal import Browser
 from window_links import is_brave
 
 
-class _BraveLaunch(QObject):
-    """Keep a launch reserved even if the initiating tile disappears."""
+_SEPARATE = 'Brave will open separately. Use Fit to widget in the sidebar.'
 
-    def __init__(self, links, before):
-        super().__init__(links)
-        self.links, self.before = links, before
+
+class _BraveLaunch:
+    """A new native window must first show this request's temporary title."""
+
+    def __init__(self, url, before):
+        self.url, self.before = url, before
+        self.launch_id = uuid4().hex
         self.joined = set()
-        self.timeout = QTimer(self, singleShot=True, interval=7000)
-        self.timeout.timeout.connect(self.release)
+        self.candidates = set()
+        self.started = False
 
-    def wait_for_window(self):
-        self.timeout.start()
-        self.links.changed.connect(self.observe)
-        self.observe()
-
-    def observe(self):
-        if any(w['id'] not in self.before and is_brave(w) and w.get('normal', True)
-               for w in self.links.windows):
-            self.release()
-
-    def release(self):
-        if self.links._brave_launch is self:
-            self.links._brave_launch = None
-        self.timeout.stop()
-        self.deleteLater()
+    def observe(self, windows):
+        # The destination soon replaces the temporary title. Retain the KWin
+        # ID from that observation, including if it predated the RPC reply.
+        marker = 'YRN-' + self.launch_id
+        for w in windows:
+            if (w['id'] not in self.before and w.get('normal', True) and is_brave(w)
+                    and w['title'].partition(' ')[0] == marker):
+                self.candidates.add(w['id'])
 
 
 class BraveTile(Browser):
@@ -43,8 +41,8 @@ class BraveTile(Browser):
     def __init__(self, api):
         super().__init__(api)
         self.links = api.host.links
-        self.pending = QTimer(self, singleShot=True, interval=7000)
-        self.pending.timeout.connect(self._missed)
+        self.pending = QTimer(self, singleShot=True)
+        self.pending.timeout.connect(self._timeout)
         self.settle = QTimer(self, singleShot=True, interval=180)
         self.settle.timeout.connect(self._attach)
         self.ticket = None
@@ -71,59 +69,76 @@ class BraveTile(Browser):
         if not self.valid(url):
             self.api.toast('Choose an HTTP or HTTPS website.')
             return
-        # A browser may share one process across all its windows. Never guess
-        # between two simultaneous YRN launches, or move a pre-existing window.
-        launch = getattr(self.links, '_brave_launch', None)
-        if launch is not None and launch.before is not None:
+        if getattr(self.links, '_brave_launch', None) is not None:
             self.api.toast('Wait for your other Brave window to open.')
             return
-        before = self.links.snapshot_ids() if launch is None else None
-        if before is None:
-            # Without a baseline even the first KWin report may predate this
-            # window. Keep opening links separately for the launch interval
-            # so another tile cannot claim a late window from this request.
-            if launch is None:
-                launch = self.links._brave_launch = _BraveLaunch(self.links, None)
-            launch.timeout.start()
-            self.api.rpc('web', {'url': url, 'app': 'Brave'})
-            self.api.toast('Brave will open separately. Use Fit to widget in the sidebar.')
+        before = self.links.snapshot_ids()
+        if not self.isVisible():
             return
-        ticket = self.ticket = self.links._brave_launch = _BraveLaunch(self.links, before)
-        self.candidates = set()
-        self.started = False
-        self.pending.start()
+        if before is None and not self.links._watching:
+            self._separate(url)
+            return
+        self.ticket = self.links._brave_launch = _BraveLaunch(url, before)
+        if before is None:
+            # The observer has just started. Allow a first status, even if it
+            # describes an empty desktop and therefore emits no changed signal.
+            self.pending.start(250)
+        else:
+            self._launch(self.ticket)
+
+    def _separate(self, url):
+        self.api.rpc('web', {'url': url, 'app': 'Brave'})
+        self.api.toast(_SEPARATE)
+
+    def _timeout(self):
+        ticket = self.ticket
+        if ticket is None:
+            return
+        if ticket.before is not None:
+            self._missed()
+            return
+        ticket.before = self.links.snapshot_ids()
+        if self.ticket is not ticket:
+            return  # The pending status hid or closed this tile.
+        if ticket.before is None:
+            self._cancel()
+            self._separate(ticket.url)
+        else:
+            self._launch(ticket)
+
+    def _launch(self, ticket):
+        self.pending.start(7000)
+        url = ticket.url
 
         def done(result, error):
             if sip.isdeleted(self) or self.ticket is not ticket:
-                # A failed request cannot produce a late window. Other tiles
-                # can retry immediately, even when this tile was closed.
-                if (error or not result) and not sip.isdeleted(ticket):
-                    ticket.release()
                 return
             if error or not result:
                 self._cancel()
                 self.api.toast(error or 'Brave could not open the link.')
                 return
-            self.started = True
             self.api.set('horizon.visits', [url] + [u for u in self.visits if u != url][:17])
+            if result == 'separate':
+                self._cancel()
+                self.api.toast(_SEPARATE)
+                return
+            ticket.started = True
             self._windows()
 
-        self.api.rpc('web', {'url': url, 'app': 'Brave', 'new_window': True}, done)
+        self.api.rpc('web', {'url': url, 'app': 'Brave', 'new_window': True,
+                             'launch_id': ticket.launch_id}, done)
 
-    def _cancel(self, *, outstanding=False):
+    def _cancel(self):
         self.pending.stop()
         self.settle.stop()
+        # Each retry has a fresh marker. Even a very late window from a
+        # canceled launch can never supply the identity for the next one.
         if self.ticket is not None and getattr(self.links, '_brave_launch', None) is self.ticket:
-            if outstanding and not self.candidates:
-                # Keep the launch serialized until the window has mapped. A
-                # second tile must never be able to close the first one's app.
-                self.ticket.wait_for_window()
-            else:
-                self.ticket.release()
+            self.links._brave_launch = None
         self.ticket = None
 
     def _missed(self):
-        self._cancel(outstanding=True)
+        self._cancel()
         self.api.toast('Could not identify one new Brave window. Use Fit to widget in the sidebar.')
 
     def _windows(self):
@@ -136,25 +151,26 @@ class BraveTile(Browser):
                    for w in self.links.windows):
                 self.links.park(self.window_id, background=True)
             return
-        if not self.ticket or not self.isVisible():
+        ticket = self.ticket
+        if ticket is None or ticket.before is None or not self.isVisible():
             return
-        self.candidates.update(w['id'] for w in self.links.windows
-                               if w['id'] not in self.ticket.before and is_brave(w) and w.get('normal', True))
-        if len(self.candidates) > 1:
+        ticket.observe(self.links.windows)
+        if len(ticket.candidates) > 1:
             self._missed()
-        elif self.started and self.candidates and not self.settle.isActive():
+        elif ticket.started and ticket.candidates and not self.settle.isActive():
             self.settle.start()
 
     def _attach(self):
         # A second candidate can arrive inside KWin's 50 ms event batch while
         # the settle timer fires. Flushing it can cancel the pending ticket.
         if self.links.snapshot_ids() is None:
-            self._cancel(outstanding=True)
+            self._missed()
             return
-        if not self.ticket or not self.started or not self.isVisible() or len(self.candidates) != 1:
+        ticket = self.ticket
+        if not ticket or not ticket.started or not self.isVisible() or len(ticket.candidates) != 1:
             return
-        wid = next(iter(self.candidates))
-        if wid in self.ticket.joined:
+        wid = next(iter(ticket.candidates))
+        if wid in ticket.joined:
             # The user chose a destination already. Leave it alone, including
             # a detached or inactive tab, without prompting them to fit again.
             self._cancel()
@@ -195,7 +211,7 @@ class BraveTile(Browser):
         return bool(self.window_id and self.links.bound_id(self) == self.window_id and self.links.fit(self))
 
     def hideEvent(self, event):
-        self._cancel(outstanding=True)
+        self._cancel()
         if not event.spontaneous() and self.window_id and self.links.bound_id(self) == self.window_id:
             self.links.park(self.window_id)
         super().hideEvent(event)
@@ -206,7 +222,7 @@ class BraveTile(Browser):
             self.links.release_parked([self.window_id])
 
     def detach(self):
-        self._cancel(outstanding=True)
+        self._cancel()
         if not self.window_id:
             return
         if self.window_id and self.links.bound_id(self) == self.window_id:
