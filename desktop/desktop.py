@@ -436,11 +436,12 @@ class Desktop(Workspace,Panels,QWidget):
         if e.type()==QEvent.Type.KeyPress and QApplication.activeModalWidget() is None and QApplication.activePopupWidget() is None:
             m=e.modifiers();k=e.key()
             if k==Key.Key_Escape:
-                # Qt sends the key to the window handle before its focus
-                # widget. Let a separate dialog handle its own Escape.
                 target=obj.window() if isinstance(obj,QWidget) else obj
                 if target is self or target is self.windowHandle():
                     if self.shelf.isVisible():self.shelf.dismiss();return True
+                    # The window handle sees Escape first. Wait for delivery
+                    # to the widget so suggestions, video or search can use it.
+                    if obj is self.windowHandle():return False
                 elif target is not self.center and target is not self.center.windowHandle():
                     return False
             focused=QApplication.focusWidget()

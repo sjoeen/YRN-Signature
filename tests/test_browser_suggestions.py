@@ -133,6 +133,69 @@ class BrowserSuggestions(TestCase):
         app.processEvents()
         self.assertTrue(controller.popup is None or not controller.popup.isVisible())
 
+    def maximized_workspace(self):
+        from desktop import Desktop
+
+        self.api.data['board'] = ['Focus', 'Browser']
+        workspace = self.show(Desktop(self.api))
+        workspace.expand('Browser')
+        app.processEvents()
+        self.assertEqual(workspace.full, 'Browser')
+        return workspace
+
+    def test_native_escape_dismisses_suggestions_before_restoring_the_tile(self):
+        workspace = self.maximized_workspace()
+        tabs = workspace.tiles['Browser'].body
+        for field in (tabs.address, tabs.stack.currentWidget().q):
+            suggestions = self.edit(field, 'marin')
+            self.assertTrue(suggestions.popup.isVisible())
+            QTest.keyClick(workspace.windowHandle(), Key.Key_Escape)
+            self.assert_hidden(suggestions)
+            self.assertEqual(workspace.full, 'Browser')
+            self.assertTrue(field.hasFocus())
+            self.assertEqual(field.text(), 'marin')
+        QTest.keyClick(workspace.windowHandle(), Key.Key_Escape)
+        self.assertFalse(workspace.full)
+
+    def test_native_escape_leaves_video_before_restoring_the_tile(self):
+        workspace = self.maximized_workspace()
+        tabs = workspace.tiles['Browser'].body
+        tabs.navigate('video.example.org')
+        view = tabs.stack.currentWidget()
+        view.page = Mock()
+        view.settings = Mock()
+        request = Mock()
+        request.toggleOn.return_value = True
+        request.origin.return_value = view.url()
+        tabs.fullscreen(view, request)
+        app.processEvents()
+        self.assertTrue(tabs.video.in_widget and view.hasFocus())
+        QTest.keyClick(workspace.windowHandle(), Key.Key_Escape)
+        self.assertIsNone(tabs.video)
+        self.assertIs(tabs.stack.currentWidget(), view)
+        self.assertEqual(workspace.full, 'Browser')
+        QTest.keyClick(workspace.windowHandle(), Key.Key_Escape)
+        self.assertFalse(workspace.full)
+
+    def test_native_escape_clears_settings_search_before_closing_the_panel(self):
+        workspace = self.maximized_workspace()
+        for width in (940, 480):
+            with self.subTest(width=width):
+                workspace.resize(width, 670)
+                workspace.settings('Browser')
+                app.processEvents()
+                field = app.focusWidget()
+                self.assertTrue(field.property('settingsSearch'))
+                QTest.keyClicks(field, 'suggestions')
+                self.assertEqual(field.text(), 'suggestions')
+                QTest.keyClick(workspace.windowHandle(), Key.Key_Escape)
+                self.assertIsNotNone(workspace.panel)
+                self.assertTrue(field.hasFocus())
+                self.assertEqual(field.text(), '')
+                QTest.keyClick(workspace.windowHandle(), Key.Key_Escape)
+                self.assertIsNone(workspace.panel)
+                self.assertEqual(workspace.full, 'Browser')
+
     def test_arrow_keys_escape_and_selected_site_in_address_bar(self):
         tabs = self.browser()
         field = tabs.address
