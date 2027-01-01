@@ -353,19 +353,61 @@ class Desktop(Workspace,Panels,QWidget):
             self.indicator.update()
             for b in self.buttons:b.update()
         if key=='plain':self.update()
+    def _covered_control(self,widget):
+        if not widget or not self.area.isAncestorOf(widget):return False
+        hit=self.area.childAt(widget.mapTo(self.area,widget.rect().center()))
+        return any((tile is hit or tile.isAncestorOf(hit)) and
+                   tile is not widget and not tile.isAncestorOf(widget)
+                   for tile in self.tiles.values())
+    def focusNextPrevChild(self,forward):
+        center=getattr(self,'center',None)
+        if not center or sip.isdeleted(center) or not self.free or self.full:
+            return super().focusNextPrevChild(forward)
+        start=self.focusWidget() or self
+        # Hiding Controls also asks Qt for the next tab stop. Return to the
+        # user's previous control instead of arming a random header button.
+        if not center.isVisible() and center.isAncestorOf(start):
+            old=getattr(center,'return_focus',None)
+            if (old and not sip.isdeleted(old) and old.isVisible() and old.isEnabled()
+                    and not self._covered_control(old)):
+                old.setFocus()
+                return True
+        # Skip controls covered by another floating tile, without moving the
+        # tiles or taking focus away from the exposed part of a lower tile.
+        nxt=start
+        skipped=False
+        while True:
+            nxt=nxt.nextInFocusChain() if forward else nxt.previousInFocusChain()
+            if nxt is start:break
+            if (nxt.focusProxy() is not None or not nxt.focusPolicy() & Qt.FocusPolicy.TabFocus
+                    or not nxt.isEnabled() or not nxt.isVisible()):continue
+            if self._covered_control(nxt):
+                skipped=True
+                continue
+            if not skipped:break
+            nxt.setFocus(Qt.FocusReason.TabFocusReason if forward else Qt.FocusReason.BacktabFocusReason)
+            return True
+        return skipped or super().focusNextPrevChild(forward)
     def eventFilter(self,obj,e):
         if self.shelf.isVisible():
             if e.type()==QEvent.Type.KeyPress and e.key()==Key.Key_Escape:
                 self.shelf.dismiss();return True
             if e.type()==QEvent.Type.MouseButtonPress and isinstance(obj,QWidget) and obj!=self.shelf and not self.shelf.isAncestorOf(obj):
                 self.shelf.dismiss()
-        if e.type()==QEvent.Type.MouseButtonPress and isinstance(obj,QWidget) and self.area.isAncestorOf(obj):
+        if (e.type()==QEvent.Type.MouseButtonPress and isinstance(obj,QWidget)
+                and self.area.isAncestorOf(obj) and (not self.free or e.button()==Qt.MouseButton.LeftButton)):
             parent=obj
             while parent and parent!=self.area:
                 if isinstance(parent,Tile):
                     self.current=parent.name
                     for b in self.buttons:b.update()
-                    if self.free:parent.raise_()
+                    if self.free:
+                        parent.raise_()
+                        # A blank part of a floating widget does not take focus.
+                        # Do not leave the keyboard operating a tile underneath.
+                        focused=self.focusWidget()
+                        if self.area.isAncestorOf(focused) and focused is not parent and not parent.isAncestorOf(focused):
+                            parent.body.setFocus()
                     break
                 parent=parent.parentWidget()
         if e.type()==QEvent.Type.KeyPress and QApplication.activeModalWidget() is None and QApplication.activePopupWidget() is None:
@@ -683,6 +725,10 @@ class Desktop(Workspace,Panels,QWidget):
             else:tile.setGeometry(r)
             tile.edges()
         for g,(_,__,r) in zip(self.dividers,spaces):g.setGeometry(r);g.show();g.raise_()
+        # A screen resize or sidebar toggle can cover a previously exposed
+        # control. Leave Space unbound until a visible target is selected.
+        if self.free and not self.full and self._covered_control(self.focusWidget()):
+            self.area.setFocus()
     def open(self,name,tile=False):
         if name not in APPS:return
         copies=[k for k in self.board if kind(k)==name]
@@ -721,15 +767,25 @@ class Desktop(Workspace,Panels,QWidget):
         else:
             if len(self.board)>=6:self.toast('Six widgets are open. Close one to add another.');return
             self.board.append(name);self.full=name
-        self.current=name;self.reconcile();self.tiles[name].raise_()
+        focused=self.focusWidget()
+        self.current=name;self.reconcile()
+        self._raise_opened_tile(name,focused)
+    def _raise_opened_tile(self,name,focused):
+        # A pin shortcut can cover another tile's editor or Close button.
+        # Preserve the current control only when it was already in this tile.
+        tile=self.tiles[name]
+        if focused is tile or tile.isAncestorOf(focused):tile.raise_()
+        else:self.focus_tile(name)
     def tile_next(self):
         self.pair=not self.pair;self.place_rail()
         if self.pair:self.toast('Choose an app to tile')
     def expand(self,name):
         if not self.resume_parked(name):return
         self.minimized.discard(name)
+        focused=self.focusWidget()
         self.current=name;self.full='' if self.full==name else name
         self.arrange(True)
+        self._raise_opened_tile(name,focused)
     def tile_at(self,g):
         for name,t in self.tiles.items():
             if t.isVisible() and t.rect().contains(t.mapFromGlobal(g)):return name

@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'desktop'))
 from common import Api, STYLE, backend
 from desktop import Desktop
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, Qt
+from PyQt6.QtCore import QEvent, QPoint, Qt
 from PyQt6.QtGui import QKeySequence
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLineEdit, QToolButton
@@ -141,6 +141,129 @@ with tempfile.TemporaryDirectory() as home:
     desk.dismiss_all()
     flush()
     print('PASS duplicating a widget transfers typing focus away from the covered editor and Close button')
+
+    # Alt+1 can open a new widget or restore a minimized one through Tile next app.
+    # Typing after either action must never operate a covered widget.
+    desk.open('Focus')
+    for key in ('Today', 'Focus'):
+        desk.bounds[key] = [.1, .1, .6, .6]
+    desk.arrange()
+    flush()
+    original = desk.tiles['Focus']
+    click(original.body.action)
+    for restore in (False, True):
+        if restore:
+            click(action('Today', 'Minimize'))
+            sidebar('tile')
+        action('Focus', 'Close').setFocus()
+        QTest.keySequence(desk.windowHandle(), QKeySequence('Alt+1'))
+        flush()
+        today = desk.tiles['Today']
+        assert today.geometry() == original.geometry()
+        assert today.isAncestorOf(desk.area.childAt(today.geometry().center()))
+        assert app.focusWidget() is today.body.input
+        QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Space)
+        flush()
+        assert today.body.input.text() == ('  ' if restore else ' ')
+        assert desk.tiles['Focus'] is original and original.body.timer.isActive()
+
+    # Reopening the front widget keeps its own focused control, including
+    # when zooming back over a tile that was previously on top.
+    desk.switch_to('Focus')
+    QTest.keySequence(desk.windowHandle(), QKeySequence('Alt+1'))
+    flush()
+    assert desk.full == 'Today'
+    control = action('Today', 'Minimize')
+    control.setFocus()
+    QTest.keySequence(desk.windowHandle(), QKeySequence('Alt+1'))
+    flush()
+    assert not desk.full and control.hasFocus()
+    assert desk.childAt(control.mapTo(desk, control.rect().center())) is control
+
+    # Blank areas also raise floating widgets without Qt moving focus for us.
+    desk.bounds['Focus'] = [.2, .05, .6, .7]
+    desk.arrange()
+    flush()
+    close = action('Today', 'Close')
+    close.setFocus()
+    point = original.body.mapTo(desk, original.body.rect().topRight()) + QPoint(-12, 12)
+    assert desk.childAt(point) is original.body
+    QTest.mouseClick(desk.windowHandle(), Qt.MouseButton.LeftButton, pos=point)
+    flush()
+    assert original.isAncestorOf(desk.childAt(close.mapTo(desk, close.rect().center())))
+    assert original.isAncestorOf(app.focusWidget())
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Space)
+    flush()
+    assert desk.tiles['Today'] is today and today.body.input.text() == '  '
+    desk.dismiss_all()
+    flush()
+    print('PASS pinned opens and restores keep keyboard focus on the front widget')
+
+    # Middle-clicking a label must not cover a focused action on a different tile.
+    desk.open('Today')
+    desk.open('Focus')
+    desk.bounds.update(Today=[.1, .1, .7, .8], Focus=[.34, .2, .4, .55])
+    desk.arrange()
+    flush()
+    today, timer = desk.tiles['Today'], desk.tiles['Focus']
+    click(timer.body.action)
+    QTest.keySequence(desk.windowHandle(), QKeySequence('Shift+Tab'))
+    close = action('Focus', 'Close')
+    assert close.hasFocus()
+    date = today.body.date
+    point = date.mapTo(desk, QPoint(10, date.height() // 2))
+    assert desk.childAt(point) is date
+    QTest.mouseClick(desk.windowHandle(), Qt.MouseButton.MiddleButton, pos=point)
+    flush()
+    assert desk.current == 'Focus' and close.hasFocus()
+    assert desk.childAt(close.mapTo(desk, close.rect().center())) is close
+
+    # Tab should skip a covered tile in both directions without raising it.
+    click(today.body.input)
+    for key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+        for _ in range(100):
+            QTest.keyClick(desk.windowHandle(), key)
+            assert not timer.isAncestorOf(app.focusWidget())
+            if today.body.input.hasFocus():
+                break
+        assert today.body.input.hasFocus()
+    assert today.isAncestorOf(desk.area.childAt(timer.geometry().center()))
+    # An exposed button on a partially covered tile is still a valid tab stop.
+    desk.bounds.update(Today=[.68, .05, .25, .9], Focus=[.02, .28, .68, .5])
+    desk.arrange()
+    flush()
+    for _ in range(100):
+        if close.hasFocus():
+            break
+        QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Tab)
+    assert close.hasFocus() and desk.childAt(close.mapTo(desk, close.rect().center())) is close
+    # Fractional bounds scale with the desktop while the header controls
+    # stay the same size. This puts the focused button underneath Today.
+    desk.resize(2560, 1440)
+    flush()
+    assert today.isAncestorOf(desk.childAt(close.mapTo(desk, close.rect().center())))
+    assert not close.hasFocus()
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Space)
+    flush()
+    assert desk.tiles['Focus'] is timer and timer.body.timer.isActive()
+    desk.resize(1280, 800)
+
+    # Controls dismissal asks Qt for a fallback even without a Tab key.
+    desk.bounds['Focus'] = desk.bounds['Today'].copy()
+    desk.switch_to('Focus')
+    flush()
+    previous = app.focusWidget()
+    QTest.keySequence(desk.windowHandle(), QKeySequence('Ctrl+Alt+C'))
+    assert desk.center.isVisible()
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Escape)
+    flush()
+    assert app.focusWidget() is previous and timer.isAncestorOf(previous)
+    QTest.keyClick(desk.windowHandle(), Qt.Key.Key_Space)
+    flush()
+    assert desk.board == ['Today', 'Focus'] and timer.body.timer.isActive()
+    desk.dismiss_all()
+    flush()
+    print('PASS middle-click, Tab traversal and Controls dismissal respect floating widget coverage')
 
     # Qt's next tab stop may be a button on a completely covered floating tile.
     for _ in range(4):
