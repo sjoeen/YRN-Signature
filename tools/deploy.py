@@ -186,8 +186,12 @@ def check_installed():
         try:
             config.read_string(text)
             entry=config['Desktop Entry']
-            disabled=(entry.getboolean('Hidden',fallback=False) or
-                      (path.parent.name=='autostart' and entry.getboolean('X-systemd-skip',fallback=False)) or
+            # A KDE condition becomes an ExecCondition in the generated unit.
+            # It can skip the next login even when the launcher is visible now.
+            conditional=path.parent.name=='autostart' and (
+                entry.getboolean('X-systemd-skip',fallback=False) or
+                bool(entry.get('X-KDE-autostart-condition')))
+            disabled=(entry.getboolean('Hidden',fallback=False) or conditional or
                       ('OnlyShowIn' in entry and 'KDE' not in entry['OnlyShowIn'].split(';')) or
                       'KDE' in entry.get('NotShowIn','').split(';') or
                       ('TryExec' in entry and not shutil.which(entry['TryExec'])))

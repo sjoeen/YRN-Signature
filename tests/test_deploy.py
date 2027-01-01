@@ -188,14 +188,18 @@ class NextLogin(unittest.TestCase):
         for path,original in self.launchers.items():
             blocked=['OnlyShowIn=GNOME;XFCE;', 'NotShowIn=GNOME;KDE;',
                      f'TryExec={self.source}/missing', 'Hidden=invalid']
-            if path.parent.name=='autostart':blocked.append('X-systemd-skip=true')
+            if path.parent.name=='autostart':
+                blocked.extend(('X-systemd-skip=true','X-KDE-autostart-condition=ionrc:General:Enabled:false'))
             for key in blocked:
                 with self.subTest(path=path,key=key):
                     path.write_text(original+key+'\n')
                     with self.assertRaisesRegex(SystemExit,'workspace launcher'):self.install()
                     self.unchanged()
                     self.assertFalse(self.archive.exists())
-            path.write_text(original+'OnlyShowIn=GNOME;KDE;\nTryExec=/usr/bin/python3\n')
+            # Only autostart entries get the extra systemd conditions on KDE.
+            condition='' if path.parent.name=='autostart' else 'ionrc:General:Enabled:false'
+            path.write_text(original+'OnlyShowIn=GNOME;KDE;\nTryExec=/usr/bin/python3\n'
+                            f'X-KDE-autostart-condition={condition}\n')
         self.install()
         self.assertEqual((self.target/'ion_native.py').read_bytes(),self.new)
 
