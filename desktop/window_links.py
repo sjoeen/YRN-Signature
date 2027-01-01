@@ -172,14 +172,25 @@ const output = function() {
 const homeName = "yrn-signature-home";
 const homes = new Set();
 const dialogStates = new Map();
+const interruptedFamilies = new Set();
 const parkedDialogs = new Map();
-function attachedTo(c, id) {
+function ancestor(c, matches) {
     const seen = new Set();
     for (let p = c.transientFor; p && !seen.has(p); p = p.transientFor) {
-        if (String(p.internalId) === id) return true;
+        if (matches(String(p.internalId), p.minimized)) return p;
         seen.add(p);
     }
-    return false;
+    return null;
+}
+function rememberDialog(w, owned, states) {
+    const id = String(w.internalId);
+    if (owned.has(id) || !states.has(id)) return;
+    // KWin updates descendants before emitting their parent's signal.
+    // A change is independent only if the nearest hidden ancestor was
+    // already minimized and is still minimized.
+    const hidden = p => owned.has(p) || states.get(p);
+    const parent = ancestor(w, (p, minimized) => hidden(p) || minimized);
+    if (parent?.minimized && hidden(String(parent.internalId))) states.set(id, w.minimized);
 }
 function recoverHome(w) {
     // KWin can give Home focus while a fullscreen player still covers every
@@ -212,6 +223,8 @@ function syncDialogs(clients, roots, selected) {
     // KWin propagates minimization and restoration to transient descendants
     // even across outputs. Correct affected families in parent-first order.
     const affected = new Set(roots), seen = new Set();
+    for (const id of interruptedFamilies) affected.add(id);
+    interruptedFamilies.clear();
     function sync(c) {
         if (!appWindow(c) || !c.transientFor || seen.has(c)) return;
         seen.add(c);
@@ -221,7 +234,11 @@ function syncDialogs(clients, roots, selected) {
         if (!affected.has(String(parent.internalId))) return;
         affected.add(id);
         const hide = c !== selected && (tucked.has(id) || dialogStates.get(id));
-        if (c.minimized !== hide) c.minimized = hide;
+        if (c.minimized === hide) return;
+        // A parent can already have cascaded when the locker appears.
+        // Keep its original child states for the next unlocked activation.
+        if (homeLocked()) interruptedFamilies.add(String(parent.internalId));
+        else c.minimized = hide;
     }
     clients.forEach(sync);
 }
@@ -263,16 +280,20 @@ function offerHome(w) {
             // A later tab switch can park the same parent without Home.
             // Snapshot only before that hide, never after the cascade.
             if (!transfer && !clients.some(c => String(c.internalId) === id && !c.minimized)) return;
-            const hidden = new Set();
+            const states = new Map(), owned = transfer ? new Set([id]) : null;
             for (const c of clients) {
-                if (!c.transientFor || !attachedTo(c, id)) continue;
+                if (!c.transientFor || !ancestor(c, parent => parent === id)) continue;
                 const child = String(c.internalId);
-                if (transfer) tucked.delete(child);
-                if (transfer ? dialogStates.get(child) : c.minimized) hidden.add(child);
+                if (transfer) {
+                    if (tucked.delete(child)) owned.add(child);
+                    interruptedFamilies.delete(child);
+                }
+                states.set(child, transfer && dialogStates.has(child) ? dialogStates.get(child) : c.minimized);
             }
-            if (hidden.size) parkedDialogs.set(id, hidden);
+            if (states.size) parkedDialogs.set(id, {states, owned});
             if (!transfer) return;
-            if (!tucked.size) dialogStates.clear();
+            interruptedFamilies.delete(id);
+            if (!tucked.size && !interruptedFamilies.size) dialogStates.clear();
             output();
             return;
         }
@@ -292,13 +313,15 @@ function offerHome(w) {
             }
             const visible = clients.filter(c => appOnScreen(c, w) && !c.minimized);
             for (const client of visible) {
-                if (!client.minimized && client.minimizable) client.minimized = true;
+                if (client.minimized || !client.minimizable) continue;
+                if (homeLocked()) break;
+                client.minimized = true;
             }
             for (const client of visible) {
                 if (client.minimized) tucked.add(String(client.internalId));
             }
-            if (tucked.size) syncDialogs(clients, tucked, null);
-            else dialogStates.clear();
+            if (tucked.size || interruptedFamilies.size) syncDialogs(clients, tucked, null);
+            if (!tucked.size && !interruptedFamilies.size) dialogStates.clear();
             if (!refocus(w)) return;
             // A queued switcher marker can follow the fullscreen recovery.
             if (shownHome !== w || visible.length)
@@ -311,24 +334,46 @@ function offerHome(w) {
     callDBus(ION_BUS, ION_PATH, "org.ionworkspace.WindowObserver", "HomeReady", true);
 }
 function restoreFromHome(w) {
-    if (switchingHome || !tucked.size || !appWindow(w)) return;
-    const ids = tucked;
-    tucked = new Set();
-    const clients = workspace.windowList();
-    for (const id of ids) {
-        const c = clients.find(item => String(item.internalId) === id);
-        if (c && !c.deleted && c.minimized) c.minimized = false;
-    }
-    syncDialogs(clients, ids, w);
-    dialogStates.clear();
-    refocus(w);
+    if (switchingHome || (!tucked.size && !interruptedFamilies.size)) return;
+    const restore = appWindow(w);
+    // Unlock can return to Home itself. Repair off-screen and previously
+    // hidden dialogs then, but keep Home's windows tucked until an app is active.
+    if (!restore && (!homes.has(w) || !interruptedFamilies.size)) return;
+    switchingHome = true;
+    try {
+        const clients = workspace.windowList(), ids = tucked;
+        if (restore) {
+            tucked = new Set();
+            for (const id of ids) {
+                const c = clients.find(item => String(item.internalId) === id);
+                if (!c || c.deleted || !c.minimized) continue;
+                if (homeLocked()) tucked.add(id);
+                else c.minimized = false;
+            }
+        } else {
+            // A swipe can unminimize its target before the locker cuts off
+            // activation. Only put back clients that Home still owns.
+            for (const c of clients) {
+                if (c.minimized || !c.minimizable || !tucked.has(String(c.internalId)) ||
+                    !appOnScreen(c, w)) continue;
+                if (homeLocked()) return;
+                c.minimized = true;
+            }
+        }
+        syncDialogs(clients, ids, w);
+        if (!tucked.size && !interruptedFamilies.size) dialogStates.clear();
+        refocus(w);
+    } finally { switchingHome = false; }
 }
 workspace.windowActivated.connect(function(w) {
     if (!w || switchingHome) return;
     shownHome = null;
     // A visible switcher checks the final focus and context itself. Neither
     // shortcut hints nor fullscreen recovery can bypass that decision.
-    if (homeLocked() || (homes.has(w) && w.objectName === homeName + "-cancel")) {
+    const locked = homeLocked();
+    if (locked || (homes.has(w) && w.objectName === homeName + "-cancel")) {
+        // Native restoration can already have cascaded outside this observer.
+        if (locked) for (const id of tucked) interruptedFamilies.add(id);
         callDBus(ION_BUS, ION_PATH, "org.ionworkspace.WindowObserver", "Activation", false);
         return;
     }
@@ -380,17 +425,24 @@ const watch = function(w) {
         w.captionChanged.connect(function() { offerHome(w); });
     }
     if (!w.normalWindow && !w.dialog) return;
-    // KWin restores all transient children before notifying their parent.
-    // A parked tab can return much later, after Home has cleared its snapshot.
     if (w.minimizedChanged) w.minimizedChanged.connect(function() {
-        if (w.minimized || !parkedDialogs.size) return;
-        const id = String(w.internalId), hidden = parkedDialogs.get(id);
-        if (!hidden) return;
-        parkedDialogs.delete(id);
-        for (const c of workspace.windowList()) {
-            if (hidden.has(String(c.internalId)) && appWindow(c) && !c.active &&
-                attachedTo(c, id)) c.minimized = true;
+        if (!parkedDialogs.size && !tucked.size) return;
+        const id = String(w.internalId);
+        // Dialogs on another output can still be used on Home or after a transfer.
+        if (w.transientFor && !switchingHome) {
+            rememberDialog(w, tucked, dialogStates);
+            for (const {owned, states} of parkedDialogs.values()) {
+                if (owned) rememberDialog(w, owned, states);
+            }
         }
+        const parked = parkedDialogs.get(id);
+        if (w.minimized || !parked) return;
+        // KWin restores children before notifying the parent, but a dialog
+        // already visible on another output can interrupt that cascade.
+        parkedDialogs.delete(id);
+        for (const [child, hidden] of parked.states) dialogStates.set(child, hidden);
+        syncDialogs(workspace.windowList(), [id], workspace.activeWindow);
+        if (!tucked.size && !interruptedFamilies.size) dialogStates.clear();
     });
     for (const signal of [w.captionChanged,w.minimizedChanged,w.desktopFileNameChanged,
                           w.windowClassChanged,w.skipTaskbarChanged,w.transientChanged]) {

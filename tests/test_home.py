@@ -89,6 +89,16 @@ function client(name, properties = {}) {
     workspace.windowAdded.fire(w);
     return w;
 }
+function cascadeMinimizes() {
+    // KWin changes the parent's flag, updates its children, then notifies the parent.
+    for (const w of clients) {
+        const notify = w.minimizedChanged.fire;
+        w.minimizedChanged.fire = () => {
+            for (const c of clients) if (c.transientFor === w) c.minimized = w.minimized;
+            notify();
+        };
+    }
+}
 const marker = 'yrn-signature-home';
 const home = client('desktop', {pid:ION_PID, desktopFileName:'ion-workspace', caption:'',
     layer:1, skipTaskbar:true, skipSwitcher:true, minimizable:false});
@@ -798,6 +808,198 @@ class Home(unittest.TestCase):
                     expect(shown === 1 && (restoring ? editor : home).active &&
                            editor.minimized !== restoring, 'lost focus to the fallback desktop');
                 """)
+
+    def test_locker_stops_remaining_windows_and_preserves_their_state(self):
+        for restoring in (False, True):
+            for swipe in (False, True):
+                with self.subTest(restoring=restoring, swipe=swipe):
+                    self.check("""
+                        const restoring = """ + ('true' if restoring else 'false') + """;
+                        const swipe = """ + ('true' if swipe else 'false') + """;
+                        const player = client('player', {pid:ION_PID, caption:'Fullscreen video',
+                            fullScreen:true});
+                        const peer = client('other monitor', {output:2});
+                        const prior = client('prior', {minimized:true, skipSwitcher:true});
+                        const locker = plasmaLocker({hidden:true});
+                        workspace.activeWindow = peer;
+                        install();
+                        if (restoring) altTab(home);
+                        onMinimize = w => {
+                            if (w !== editor) return;
+                            locker.hidden = false;
+                            workspace.activeWindow = locker;
+                        };
+                        const target = restoring ? peer : home;
+                        if (swipe) {
+                            const direction = restoring ? 1 : -1;
+                            drag(direction, 0.8);
+                            expect(tiles[selection].id === target.internalId, 'wrong preview');
+                            step(direction);
+                        } else altTab(target);
+                        expect(locker.active && shown === Number(restoring), 'overrode the locker');
+                        expect(player.minimized === restoring, 'changed the player after locking');
+                        onMinimize = () => {};
+                        locker.hidden = true;
+                        workspace.activeWindow = peer;
+                        expect(!editor.minimized && !player.minimized && peer.active,
+                               'interrupted Home operation lost a window');
+                        expect(!prior.changes && !peer.changes, 'changed an unrelated window');
+                    """)
+
+    def test_unlock_repairs_interrupted_transient_cascades(self):
+        for restoring in (False, True):
+            with self.subTest(restoring=restoring):
+                self.check("""
+                    const restoring = """ + ('true' if restoring else 'false') + """;
+                    const other = client('other monitor', {output:2, transientFor:editor});
+                    const prior = client('already minimized', {minimized:true, transientFor:editor});
+                    const local = client('local', {transientFor:editor});
+                    const peer = client('peer', {output:2});
+                    const locker = plasmaLocker({hidden:true});
+                    install();
+                    onMinimize = w => {
+                        if (w !== editor) return;
+                        other.minimized = prior.minimized = local.minimized = w.minimized;
+                        if (w.minimized === restoring) return;
+                        // The native locker can become visible before it takes focus.
+                        locker.hidden = false;
+                    };
+                    altTab(home);
+                    if (restoring) altTab(peer);
+                    expect(!locker.hidden && prior.minimized !== restoring &&
+                           other.minimized !== restoring, 'corrected a dialog under lock');
+                    workspace.activeWindow = locker;
+                    locker.hidden = true;
+                    workspace.activeWindow = home;
+                    expect(!other.minimized && prior.minimized && local.minimized !== restoring &&
+                           editor.minimized !== restoring, 'wrong family state on returning to Home');
+                    workspace.activeWindow = peer;
+                    expect(peer.active && !editor.minimized && !other.minimized && prior.minimized &&
+                           !local.minimized, 'lost a dialog state after unlocking');
+                """)
+
+    def test_lock_during_swipe_before_the_target_activates(self):
+        for unlock_to in ('home', 'editor', 'prior'):
+            for accepted in (False, True):
+                with self.subTest(unlock_to=unlock_to, accepted=accepted):
+                    self.check("""
+                        const accepted = """ + ('true' if accepted else 'false') + """;
+                        const prior = client('prior', {dialog:true, transientFor:editor,
+                            minimized:true, skipSwitcher:true});
+                        const other = client('other', {output:2, transientFor:editor, skipSwitcher:true});
+                        const locker = plasmaLocker({hidden:true});
+                        const target = """ + unlock_to + """;
+                        install();
+                        let locking = true;
+                        onMinimize = w => {
+                            if (w !== editor) return;
+                            other.minimized = prior.minimized = w.minimized;
+                            if (w.minimized || !locking) return;
+                            locking = false;
+                            if (accepted) workspace.activeWindow = editor;
+                            locker.hidden = false;
+                            workspace.activeWindow = locker;
+                        };
+                        altTab(home);
+                        drag(1, 0.8);
+                        expect(tiles[selection].id === editor.internalId, 'wrong preview');
+                        step(1);
+                        expect(locker.active && !editor.minimized, 'overrode the lock');
+                        locker.hidden = true;
+                        if (target.minimized) target.minimized = false;
+                        workspace.activeWindow = target;
+                        expect(target.active && !other.minimized, 'lost focus or hid another output');
+                        expect(prior.minimized === (target !== prior), 'wrong dialog on unlock');
+                        expect(editor.minimized === (target === home && !accepted),
+                               'lost the interrupted or completed selection');
+                        if (target === home) {
+                            workspace.activeWindow = editor;
+                            expect(editor.active && !editor.minimized && prior.minimized && !other.minimized,
+                                   'lost a dialog state on the next app activation');
+                        }
+                    """)
+
+    def test_home_preserves_later_dialog_changes_on_another_output(self):
+        self.check("""
+            const other = client('other', {dialog:true, output:2, transientFor:editor});
+            const nested = client('nested', {dialog:true, output:2, transientFor:other});
+            const sibling = client('visible', {dialog:true, output:2, transientFor:other});
+            const direct = client('direct', {dialog:true, output:2, transientFor:editor});
+            const undo = client('undo', {dialog:true, output:2, transientFor:editor});
+            const peer = client('peer', {output:2});
+            cascadeMinimizes();
+            install();
+            altTab(home);
+            expect(editor.minimized && !other.minimized && !nested.minimized &&
+                   !sibling.minimized && !direct.minimized && !undo.minimized, 'hid the other output');
+            direct.minimized = nested.minimized = undo.minimized = true;
+            other.minimized = true;
+            undo.minimized = other.minimized = false;
+            workspace.activeWindow = peer;
+            expect(peer.active && !editor.minimized && !other.minimized && nested.minimized &&
+                   direct.minimized && !undo.minimized && !sibling.minimized,
+                   'lost independent dialog changes');
+        """)
+
+    def test_activating_a_dialog_preserves_its_minimized_child(self):
+        for hidden in ('true', 'false'):
+            with self.subTest(hidden=hidden):
+                self.check("""
+                    const local = client('local', {dialog:true, transientFor:editor, minimized:""" + hidden + """});
+                    const prior = client('prior', {dialog:true, minimized:true, transientFor:local});
+                    cascadeMinimizes();
+                    install();
+                    altTab(home);
+                    expect(editor.minimized && local.minimized && prior.minimized, 'bad initial state');
+                    editor.skipSwitcher = prior.skipSwitcher = true;
+                    drag(1, 0.8);
+                    step(1);
+                    expect(local.active && !local.minimized && !editor.minimized && prior.minimized,
+                           'mistook nested activation for an independent change');
+                """)
+
+    def test_park_restores_nested_dialogs_across_outputs(self):
+        def move(action):
+            with patch.object(wl.os, 'getpid', return_value=100):
+                return '(function(){' + wl._move_code({'0_editor': action}) + '})();'
+
+        for transfer in (False, True):
+            for reverse in (False, True):
+                with self.subTest(transfer=transfer, reverse=reverse):
+                    self.check("""
+                        const transfer = """ + ('true' if transfer else 'false') + """;
+                        const other = client('other output', {dialog:true, output:2, transientFor:editor});
+                        const local = client('local', {dialog:true, transientFor:other});
+                        const prior = client('prior', {dialog:true, minimized:true, transientFor:other});
+                        const remote = client('remote', {dialog:true, output:2, transientFor:other});
+                        const before = client('before', {dialog:true, output:2, transientFor:editor});
+                        const after = client('after', {dialog:true, output:2, transientFor:editor});
+                        const undo = client('undo', {dialog:true, output:2, transientFor:editor});
+                        const peer = client('peer', {output:2});
+                        if (""" + ('true' if reverse else 'false') + """) clients.reverse();
+                        cascadeMinimizes();
+                        install();
+                        if (transfer) {
+                            altTab(home);
+                            before.minimized = true;
+                        }
+                    """ + move('minimize') + """
+                        workspace.activeWindow = peer;
+                        expect(editor.minimized && local.minimized && prior.minimized &&
+                               other.minimized !== transfer && remote.minimized !== transfer,
+                               'lost ownership while parked');
+                        if (transfer) {
+                            remote.minimized = after.minimized = undo.minimized = true;
+                            other.minimized = true;
+                            undo.minimized = other.minimized = false;
+                        }
+                    """ + move('restore') + """
+                        expect(!editor.minimized && !other.minimized && !local.minimized &&
+                               prior.minimized && remote.minimized === transfer && peer.active,
+                               'wrong family state on restore');
+                        expect(before.minimized === transfer && after.minimized === transfer &&
+                               !undo.minimized, 'lost an independent change on the other output');
+                    """)
 
     def links(self):
         # Invoke the real receiver and generated script, never the session bus.
