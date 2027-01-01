@@ -226,37 +226,44 @@ def install_when_idle(previous):
     finally:os.close(gate)
 
 def _publish(previous,lock):
-    import fcntl, hashlib, json, tempfile
+    import fcntl
+    entry=target/'ion_native.py'
+    current=entry.read_bytes()
+    # Older launchers check native.lock without waiting on the state directory.
+    # Even a brief installer lock could make a concurrent login exit as a duplicate.
+    if b'native.lock' in current and b'def claim_instance(' not in current:
+        return _queue_update(previous,entry)
     with os.fdopen(os.open(lock,os.O_RDONLY|os.O_CREAT|os.O_NOFOLLOW,0o600),'rb') as owner:
         try:fcntl.flock(owner,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except BlockingIOError:
-            if b'def activate_update(' not in (previous/'ion_native.py').read_bytes():
-                raise SystemExit('The new package cannot activate a staged release.')
-            # A later sign-in rechecks this manifest before switching any
-            # application modules. Include the bundled Qt libraries and art.
-            files={str(p.relative_to(previous)):hashlib.sha256(p.read_bytes()).hexdigest()
-                   for p in previous.rglob('*') if p.is_file() and p!=previous/'.ion-managed'}
-            (previous/'.ion-managed').write_text(json.dumps(files,sort_keys=True))
-            entry=target/'ion_native.py'
-            saved=target/('.ion-entry-'+stamp)
-            # Keep the staged files independent of the active launcher. A
-            # pre-publication interruption leaves two links to the old file.
-            fd,name=tempfile.mkstemp(dir=folder)
-            try:
-                with os.fdopen(fd,'wb') as draft:
-                    draft.write((previous/'ion_native.py').read_bytes())
-                    draft.flush()
-                    os.fsync(draft.fileno())
-                os.link(entry,saved)
-                try:os.replace(name,entry)
-                except BaseException:
-                    if saved.samefile(entry):saved.unlink()
-                    raise
-            finally:Path(name).unlink(missing_ok=True)
-            return False
-        else:
-            exchange(previous,target)
-            return True
+        except BlockingIOError:return _queue_update(previous,entry)
+        exchange(previous,target)
+        return True
+
+def _queue_update(previous,entry):
+    import hashlib, json, tempfile
+    if b'def activate_update(' not in (previous/'ion_native.py').read_bytes():
+        raise SystemExit('The new package cannot activate a staged release.')
+    # A later sign-in rechecks this manifest before switching any
+    # application modules. Include the bundled Qt libraries and art.
+    files={str(p.relative_to(previous)):hashlib.sha256(p.read_bytes()).hexdigest()
+           for p in previous.rglob('*') if p.is_file() and p!=previous/'.ion-managed'}
+    (previous/'.ion-managed').write_text(json.dumps(files,sort_keys=True))
+    saved=target/('.ion-entry-'+stamp)
+    # Keep the staged files independent of the active launcher. A
+    # pre-publication interruption leaves two links to the old file.
+    fd,name=tempfile.mkstemp(dir=folder)
+    try:
+        with os.fdopen(fd,'wb') as draft:
+            draft.write((previous/'ion_native.py').read_bytes())
+            draft.flush()
+            os.fsync(draft.fileno())
+        os.link(entry,saved)
+        try:os.replace(name,entry)
+        except BaseException:
+            if saved.samefile(entry):saved.unlink()
+            raise
+    finally:Path(name).unlink(missing_ok=True)
+    return False
 
 def next_login(source):
     # No systemd calls here. The invoking terminal may itself be a YRN widget.
@@ -290,7 +297,7 @@ def publish_next(source):
             shutil.rmtree(previous)
         raise
     if installed:print('Installed for next sign-in. Previous version:',previous)
-    else:print('Queued for next workspace start. Running modules left intact. Staged package:',previous)
+    else:print('Queued for next workspace start. Staged package:',previous)
 
 def launch(path):
     ctl('daemon-reload')

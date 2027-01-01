@@ -136,14 +136,27 @@ def include_flatpak_apps(home):
         os.environ['XDG_DATA_DIRS']=os.pathsep.join([*dirs,exports])
 
 def activate_update(current):
-    """Publish a staged release only after acquiring the desktop instance lock."""
+    """Publish under the instance lock, returning a previous startup function on rollback."""
     if not any(current.glob('.ion-entry-*')):return
     import fcntl
     fd=os.open(current.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
     try:
         fcntl.flock(fd,fcntl.LOCK_EX)
-        _activate_update(current)
+        return _activate_update(current)
     finally:os.close(fd)
+
+def _previous_desktop(entry,source):
+    """Load a known launcher without claiming the instance a second time."""
+    lines=source.splitlines()
+    if b'def run_desktop(home,state,live,controls):' not in lines:return
+    if not (b'def claim_instance(state,lock,controls):' in lines or
+            b'def claim_instance(state,lock,controls,live):' in lines):return
+    try:
+        import runpy
+        runner=runpy.run_path(str(entry)).get('run_desktop')
+        if callable(runner):return runner
+    except (Exception,SystemExit) as exc:
+        print('Restarting previous YRN launcher:',exc,file=sys.stderr)
 
 def _activate_update(current):
     import ctypes
@@ -184,8 +197,20 @@ def _activate_update(current):
             raise OSError(ctypes.get_errno(),os.strerror(ctypes.get_errno()))
     except (OSError,ValueError,RecursionError) as exc:
         # An absent or unreadable staged release must not leave a blank desktop.
+        # Reclaiming the lock would discard requests received during verification.
+        try:
+            prior=original.read_bytes()
+            same_launcher=prior==entry.read_bytes()
+        except OSError:
+            prior=b''
+            same_launcher=False
         original.replace(entry)
         print('Keeping previous YRN release:',exc,file=sys.stderr)
+        if same_launcher:return
+        # Load the restored code before another installer can replace it.
+        # Only enter its event loop after activate_update releases the folder.
+        runner=_previous_desktop(entry,prior)
+        if runner is not None:return runner
         os.execv(sys.executable,[sys.executable,'-B',str(entry),*sys.argv[1:]])
     # At this point the active directory is a complete package. A failure to
     # tidy the rollback copy must not prevent sign-in.
@@ -203,8 +228,8 @@ def main():
     controls='--controls' in sys.argv
     with (state/'native.lock').open('a+b') as lock:
         if not claim_instance(state,lock,controls,live):return 0
-        if live:activate_update(Path(__file__).resolve().parent)
-        return run_desktop(home,state,live,controls)
+        fallback=activate_update(Path(__file__).resolve().parent) if live else None
+        return (fallback or run_desktop)(home,state,live,controls)
 
 def run_desktop(home,state,live,controls):
     if live:

@@ -146,12 +146,128 @@ class NextLogin(unittest.TestCase):
         self.assertEqual((self.target/'backend.py').read_bytes(),self.old)
         self.assertFalse(self.saved.exists())
 
+    def check_failed_update_requests(self,launcher,*args):
+        entry=self.target/'ion_native.py'
+        entry.write_bytes(launcher)
+        self.queue_live()
+        original=self.saved.stat()
+        manifest=self.previous/'.ion-managed'
+        manifest.write_bytes(b'{')
+        state=self.state.parent
+        requests={}
+        read=Path.read_bytes
+        def during_check(path):
+            if path==manifest:
+                for controls in (True,False):
+                    with (state/'native.lock').open('a+b') as request:
+                        self.assertFalse(ion_native.claim_instance(state,request,controls,True))
+                for name in ('controls','reveal'):
+                    requests[state/name]=(state/name).stat()
+            return read(path)
+        with patch.object(Path,'read_bytes',during_check),patch.object(Path,'home',return_value=deploy.home), \
+                patch.object(sys,'argv',[str(entry),'--desktop',*args]),patch.object(ion_native,'__file__',str(entry)), \
+                patch.object(ion_native,'_managed_autostart',return_value=False), \
+                patch.object(os,'execv',side_effect=AssertionError('would clear fresh requests')):
+            result=ion_native.main()
+        self.assertEqual(len(requests),2)
+        for path,before in requests.items():
+            self.assertTrue(os.path.samestat(before,path.stat()))
+            self.assertEqual(before.st_mtime_ns,path.stat().st_mtime_ns)
+        self.assertTrue(os.path.samestat(original,entry.stat()))
+        self.assertEqual((self.target/'backend.py').read_bytes(),self.old)
+        self.assertFalse(self.saved.exists())
+        return result
+
+    def test_unchanged_launcher_keeps_fresh_requests_after_failed_update(self):
+        with patch.object(ion_native,'run_desktop',return_value=0) as run:
+            self.assertEqual(self.check_failed_update_requests(Path(ion_native.__file__).read_bytes()),0)
+        run.assert_called_once_with(deploy.home,self.state.parent,True,False)
+
+    def test_previous_launcher_handles_fresh_requests_without_reclaiming_lock(self):
+        prior=b"""def claim_instance(state,lock,controls):
+    raise AssertionError('already claimed')
+def run_desktop(home,state,live,controls):
+    return home,state,live,controls
+if __name__=='__main__':raise AssertionError('restarted launcher')
+"""
+        with patch.object(ion_native,'run_desktop',side_effect=AssertionError('new launcher')):
+            result=self.check_failed_update_requests(prior,'--controls')
+        self.assertEqual(result,(deploy.home,self.state.parent,True,True))
+
+    def test_previous_launcher_load_failure_still_restarts_restored_entry(self):
+        entry=self.target/'ion_native.py'
+        prior=Path(ion_native.__file__).read_bytes()+b'# previous release\n'
+        entry.write_bytes(prior)
+        self.queue_live()
+        (self.previous/'.ion-managed').unlink()
+        with patch('runpy.run_path',side_effect=OSError('read failed')), \
+                patch.object(os,'execv',side_effect=SystemExit('relaunch')) as launch:
+            with self.assertRaisesRegex(SystemExit,'relaunch'):
+                ion_native.activate_update(self.target)
+        self.assertEqual(launch.call_args.args[1][2],str(entry))
+        self.assertEqual(entry.read_bytes(),prior)
+        self.assertFalse(self.saved.exists())
+
+    def test_unreadable_launcher_comparison_still_restores_and_relaunches(self):
+        entry=self.target/'ion_native.py'
+        shutil.copyfile(ion_native.__file__,entry)
+        self.queue_live()
+        original=self.saved.stat()
+        (self.previous/'.ion-managed').unlink()
+        with patch.object(Path,'read_bytes',side_effect=OSError('read failed')), \
+                patch.object(os,'execv',side_effect=SystemExit('relaunch')) as launch:
+            with self.assertRaisesRegex(SystemExit,'relaunch'):
+                ion_native.activate_update(self.target)
+        self.assertEqual(launch.call_args.args[1][2],str(entry))
+        self.assertTrue(os.path.samestat(original,entry.stat()))
+        self.assertFalse(self.saved.exists())
+
     def test_interrupted_preparation_can_be_retried(self):
         marker=self.target/'.ion-entry-20270101-180000'
         marker.hardlink_to(self.target/'ion_native.py')
         self.queue_live()
         self.assertFalse(marker.exists())
         self.assertTrue(self.saved.exists())
+
+    def test_first_upgrade_allows_an_ungated_launcher_to_start_during_install(self):
+        stamp='20270101-180000'
+        entry=self.target/'ion_native.py'
+        entry.write_bytes(b"lock=(state/'native.lock').open('a+b')\n")
+        original=entry.stat()
+        shutil.copyfile(ion_native.__file__,self.source/'ion_native.py')
+        previous=deploy.folder/('previous-'+stamp)
+        saved=self.target/('.ion-entry-'+stamp)
+        replace=os.replace
+        flock=fcntl.flock
+        with (self.state.parent/'native.lock').open('a+b') as legacy:
+            def installer_lock(fd,flags):
+                number=fd if isinstance(fd,int) else fd.fileno()
+                self.assertFalse(os.path.sameopenfile(number,legacy.fileno()))
+                return flock(fd,flags)
+            def simultaneous_start(src,dest):
+                if dest==entry:
+                    # The old launcher has loaded, but has yet to claim its lock.
+                    flock(legacy,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                return replace(src,dest)
+            with patch.object(deploy,'stamp',stamp),patch.object(fcntl,'flock',installer_lock), \
+                    patch.object(os,'replace',simultaneous_start):
+                self.install()
+            self.assertTrue(os.path.samestat(original,saved.stat()))
+            self.assertEqual((self.target/'backend.py').read_bytes(),self.old)
+            self.assertEqual((previous/'backend.py').read_bytes(),self.new)
+            with (self.state.parent/'native.lock').open('a+b') as second:
+                with self.assertRaises(BlockingIOError):flock(second,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        ion_native.activate_update(self.target)
+        self.assertEqual((self.target/'backend.py').read_bytes(),self.new)
+        self.assertTrue(os.path.samestat(original,(previous/'ion_native.py').stat()))
+
+    def test_idle_launcher_with_claim_instance_still_swaps_immediately(self):
+        entry=self.target/'ion_native.py'
+        shutil.copyfile(ion_native.__file__,entry)
+        original=entry.stat()
+        self.install()
+        self.assertEqual(entry.read_bytes(),self.new)
+        self.assertTrue(os.path.samestat(original,(self.previous/'ion_native.py').stat()))
 
     def test_swap_and_rollback(self):
         loaded=(self.target/'ion_native.py').stat()
