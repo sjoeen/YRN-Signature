@@ -1,0 +1,9 @@
+{
+    "KPackageStructure": "Plasma/LookAndFeel",
+    "KPlugin": {
+        "Id": "org.yrn.signature.login",
+        "Name": "YRN Escapement",
+        "Description": "Focus transition into the YRN desktop",
+        "Version": "1.0"
+    }
+}
