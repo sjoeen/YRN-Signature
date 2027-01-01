@@ -71,7 +71,10 @@ def restore_group(host,group,ids):
     # minimize windows now and defer the active client's fit to a later timer.
     host.arrange()
     host.tiles[key].layout().activate()
-    park=[wid for wid in ids if wid!=active and not records[wid]['minimized']]
+    # Home will restore its own minimizations when the selected tab activates.
+    # Transfer inactive tabs to the group, leaving prior user minimizations alone.
+    park=[wid for wid in ids if wid!=active and
+          (not records[wid]['minimized'] or records[wid].get('tucked'))]
     if not host.links.place_group(body,active,park):
         host.remove(key)
         return 'Could not group the windows. Try again from the desktop.'

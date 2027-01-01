@@ -172,6 +172,15 @@ const output = function() {
 const homeName = "yrn-signature-home";
 const homes = new Set();
 const dialogStates = new Map();
+const parkedDialogs = new Map();
+function attachedTo(c, id) {
+    const seen = new Set();
+    for (let p = c.transientFor; p && !seen.has(p); p = p.transientFor) {
+        if (String(p.internalId) === id) return true;
+        seen.add(p);
+    }
+    return false;
+}
 function recoverHome(w) {
     // KWin can give Home focus while a fullscreen player still covers every
     // pixel. A click on exposed desktop space must leave other windows alone.
@@ -250,18 +259,19 @@ function offerHome(w) {
         if (w.objectName.startsWith(park)) {
             const id = w.objectName.slice(park.length);
             w.objectName = homeName;
-            if (!tucked.delete(id)) return;
-            for (const c of workspace.windowList()) {
-                if (!c.transientFor || !tucked.has(String(c.internalId))) continue;
-                const seen = new Set();
-                for (let p = c.transientFor; p && !seen.has(p); p = p.transientFor) {
-                    if (String(p.internalId) === id) {
-                        tucked.delete(String(c.internalId));
-                        break;
-                    }
-                    seen.add(p);
-                }
+            const transfer = tucked.delete(id), clients = workspace.windowList();
+            // A later tab switch can park the same parent without Home.
+            // Snapshot only before that hide, never after the cascade.
+            if (!transfer && !clients.some(c => String(c.internalId) === id && !c.minimized)) return;
+            const hidden = new Set();
+            for (const c of clients) {
+                if (!c.transientFor || !attachedTo(c, id)) continue;
+                const child = String(c.internalId);
+                if (transfer) tucked.delete(child);
+                if (transfer ? dialogStates.get(child) : c.minimized) hidden.add(child);
             }
+            if (hidden.size) parkedDialogs.set(id, hidden);
+            if (!transfer) return;
             if (!tucked.size) dialogStates.clear();
             output();
             return;
@@ -371,6 +381,18 @@ const watch = function(w) {
         w.captionChanged.connect(function() { offerHome(w); });
     }
     if (!w.normalWindow && !w.dialog) return;
+    // KWin restores all transient children before notifying their parent.
+    // A parked tab can return much later, after Home has cleared its snapshot.
+    if (w.minimizedChanged) w.minimizedChanged.connect(function() {
+        if (w.minimized || !parkedDialogs.size) return;
+        const id = String(w.internalId), hidden = parkedDialogs.get(id);
+        if (!hidden) return;
+        parkedDialogs.delete(id);
+        for (const c of workspace.windowList()) {
+            if (hidden.has(String(c.internalId)) && appWindow(c) && !c.active &&
+                attachedTo(c, id)) c.minimized = true;
+        }
+    });
     for (const signal of [w.captionChanged,w.minimizedChanged,w.desktopFileNameChanged,
                           w.windowClassChanged,w.skipTaskbarChanged,w.transientChanged]) {
         if (signal && signal.connect) signal.connect(output);
@@ -378,6 +400,7 @@ const watch = function(w) {
 };
 workspace.windowAdded.connect(function(w) {watch(w);output();});
 workspace.windowRemoved.connect(function(w) {
+    parkedDialogs.delete(String(w.internalId));
     if (homes.delete(w) && !homes.size)
         callDBus(ION_BUS, ION_PATH, "org.ionworkspace.WindowObserver", "HomeReady", false);
     output();
@@ -420,9 +443,11 @@ def _move_code(commands,fullscreen=None):
     # Only validated UUIDs, fixed commands and integer rectangles reach KWin.
     targets='const moves='+json.dumps(commands)+';\nconst braveTiles='+json.dumps(fullscreen or {})+';\n'
     return targets+(_BRAVE_FRAME if fullscreen else '')+"""
-for (const w of workspace.windowList()) {
-    const id = "0_"+String(w.internalId), cmd = moves[id];
-    if (!cmd || w.specialWindow || w.popupWindow || w.deleted || w.skipTaskbar ||
+const moveTargets = new Map();
+for (const w of workspace.windowList()) moveTargets.set("0_"+String(w.internalId), w);
+for (const [id,cmd] of Object.entries(moves)) {
+    const w = moveTargets.get(id);
+    if (!w || !cmd || w.specialWindow || w.popupWindow || w.deleted || w.skipTaskbar ||
         !(w.normalWindow || w.dialog)) continue;
     if (cmd === "close") {
         // The fallback window list may include our own desktop surface.
@@ -430,14 +455,15 @@ for (const w of workspace.windowList()) {
         continue;
     }
     if (cmd === "minimize") {
-        if (w.minimized) {
+        if (w.minimized || (w.minimizable && workspace.windowList().some(c => c.transientFor === w))) {
             const home = workspace.windowList().find(c => c.pid === ION_PID && !c.deleted &&
                 c.objectName === "yrn-signature-home");
             if (home) {
                 home.objectName = "yrn-signature-home-park-" + String(w.internalId);
                 home.objectName = "yrn-signature-home";
             }
-        } else if (w.minimizable) w.minimized=true;
+        }
+        if (!w.minimized && w.minimizable) w.minimized=true;
         continue;
     }
     if (cmd === "restore") {
@@ -878,8 +904,10 @@ if (home && !homeLocked()) {
         self._pending_fit.pop(widget,None)
         rect=self._box(widget)
         if not rect:return False
-        commands={active:rect+[True]}
-        commands.update({wid:'minimize' for wid in park})
+        # Activating the selected client releases Home's remaining windows.
+        # Transfer the inactive clients first, regardless of KWin list order.
+        commands={wid:'minimize' for wid in park}
+        commands[active]=rect+[True]
         if not self._move(commands):return False
         self._last[active]=rect
         self._restored({active})

@@ -4,6 +4,7 @@ sys.path.insert(0,str(Path('desktop').resolve()))
 from common import *
 import desktop,window_links,saved_groups
 from saved_groups import *
+from PyQt6.QtQml import QJSEngine
 from PyQt6.QtTest import QTest
 out=Path('work').resolve()
 assert Path.home().parent==out
@@ -94,9 +95,99 @@ def stale_tab_clicks():
  assert body.members==[c] and body.wid==c
  h.dismiss_all();wait();l._watching=False;l._set([])
  print('PASS tab clicks stay with the original window through queued closes and mid-click updates')
+def home_group(active_first):
+ # Exercise the actual observer and placement commands together. KWin can
+ # enumerate the selected app before or after an inactive, Home-tucked one.
+ engine=QJSEngine()
+ def js(code):
+  result=engine.evaluate(code)
+  assert not result.isError(),(result.toString(),result.property('stack').toString())
+  return result.toVariant()
+ ids=[rec(i)['id'] for i in range(51,57)]
+ js('var ION_PID=%d, ids=%s, activeFirst=%s;'%(os.getpid(),json.dumps(ids),json.dumps(active_first))+"""
+ var ION_BUS='test', ION_PATH='/test', pending=[], clients=[], active;
+ function signal() {
+     const slots=[];
+     return {connect:f=>slots.push(f), fire:arg=>slots.forEach(f=>f(arg))};
+ }
+ function callDBus(bus,path,iface,method,value) {
+     if (method==='Status') pending.push(value);
+ }
+ var workspace={windowList:()=>clients.slice(), get stackingOrder(){return clients.slice()},
+     windowAdded:signal(),windowRemoved:signal(),windowActivated:signal(),
+     get activeWindow(){return active},
+     set activeWindow(w){if (w!==active) {active=w; this.windowActivated.fire(w)}}
+ };
+ function client(index,name,minimized=false,parent=null) {
+     let marker='';
+     const w={internalId:ids[index].slice(2),pid:99,caption:name,desktopFileName:name,
+         normalWindow:true,wantsInput:true,minimizable:true,onAllDesktops:true,activities:[],
+         minimizedChanged:signal(),objectNameChanged:signal(),captionChanged:signal(),
+         desktopFileNameChanged:signal(),transientFor:parent,setMaximize(){},
+         get active(){return this===active},
+         get objectName(){return marker},set objectName(v){marker=v; this.objectNameChanged.fire()},
+         get minimized(){return minimized},set minimized(v){
+             if (v===minimized) return;
+             minimized=v;
+             // Wayland KWin changes attached dialogs before notifying the parent.
+             for (const c of clients) if (c.transientFor===this) c.minimized=v;
+             this.minimizedChanged.fire();
+         }};
+     return w;
+ }
+ var editor=client(0,'kate'), brave=client(1,'brave-browser'), terminal=client(2,'konsole',true);
+ var dialog=client(3,'dialog',false,brave), hidden=client(4,'hidden',true,brave);
+ var home=client(5,'ion-workspace');
+ Object.assign(home,{pid:ION_PID,caption:'Workspace'});
+ Object.assign(brave,{fullScreen:true,keepAbove:true});
+ active=brave;
+ clients=[home,...(activeFirst ? [editor,brave] : [brave,editor]),terminal,dialog,hidden];
+ """+window_links._OBSERVE)
+ def move(commands):
+  js('(function(){'+window_links._move_code(commands)+'})()')
+  return True
+ def receive():
+  for message in js('pending.splice(0)'):l._receive(message)
+ before=l._move
+ l._move=move;l._watching=True
+ preset=dict(apps=['kate.desktop','brave-browser.desktop','konsole.desktop'],active=0)
+ api.data['windowGroupsV1']=[preset]
+ js("workspace.activeWindow=home; home.objectName='yrn-signature-home-reveal'")
+ receive()  # Final Home status is still in the 50 ms batch on Restore.
+ assert restore_group(h,preset,ids[:3])==''
+ assert js('editor.active && !editor.minimized && brave.minimized && terminal.minimized')
+ assert js('dialog.minimized && hidden.minimized && brave.fullScreen && brave.keepAbove')
+ # A launch in another tile can force an early status flush. Check each
+ # intermediate snapshot in one order and the usual coalesced batch in the other.
+ for message in js('pending.splice(0)'):
+  l._receive(message)
+  if active_first:l.flush_status()
+  assert l._parked=={ids[1]}
+ l.flush_status();wait(110)
+ body=h.tiles['Window'].body
+ assert_group(body,ids[:3],ids[0])
+ assert l._parked=={ids[1]}
+ if not active_first:
+  # Revisiting the tab parks it again, this time without Home.
+  assert body.select(ids[1])
+  wait(110);receive();l.flush_status()
+  assert js('brave.active && !brave.minimized && !dialog.minimized && hidden.minimized')
+  assert body.select(ids[0])
+  wait(110);receive();l.flush_status()
+  assert js('editor.active && brave.minimized && dialog.minimized && hidden.minimized')
+  assert l._parked=={ids[1]}
+ body.detach(ids[1])
+ receive();l.flush_status()
+ assert js('editor.active && !brave.minimized && !dialog.minimized && hidden.minimized && terminal.minimized')
+ assert not l._parked
+ h.dismiss_all();wait();l._move=before;l._watching=False;l._set([])
+ api.data.pop('windowGroupsV1',None)
+ print('PASS saved group keeps tucked tabs and prior dialog states:', 'active first' if active_first else 'inactive first')
 start()
 validate()
 stale_tab_clicks()
+home_group(True)
+home_group(False)
 groups()
 assert any('first window group' in w.text() for w in c.group_panel.findChildren(QLabel))
 click(c.groups_button);assert c.query.isVisible()
