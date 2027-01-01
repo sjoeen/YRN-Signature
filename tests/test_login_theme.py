@@ -33,8 +33,8 @@ Main {
     ListModel {
         id: sessionModel
         property int lastIndex: 50
-        ListElement { name: "First session" }
-        ListElement { name: "Second session" }
+        ListElement { name: "First session"; file: "first.desktop" }
+        ListElement { name: "Second session"; file: "second.desktop" }
     }
     QtObject {
         id: keyboard
@@ -66,6 +66,15 @@ Main {
         function powerOff() { powerCalls++ }
     }
     function removeSession() { sessionModel.remove(sessionModel.count - 1) }
+    function removeFirstSession() { sessionModel.remove(0) }
+    function renameFirstSession() { sessionModel.setProperty(0, "name", "Replacement session") }
+    function replaceSessionFile() { sessionModel.setProperty(0, "file", "other.desktop") }
+    function moveFirstUser() { userModel.move(0, 1, 1) }
+    function removeSecondUser() { userModel.remove(1) }
+    function renameFirstUser() { userModel.setProperty(0, "name", "renamed") }
+    function changeLoginPolicy() { userModel.setProperty(0, "needsPassword", false) }
+    function addFirstUser() { userModel.insert(0, {name: "new", realName: "Casey", needsPassword: true}) }
+    function removeFirstUser() { userModel.remove(0) }
 }
 '''
 
@@ -237,6 +246,107 @@ class ThemeTest(unittest.TestCase):
         self.load(self.splash)
         badge = self.item('signatureBadge')
         self.assertEqual(badge.mapRectToScene(QRectF(0, 0, badge.width(), badge.height())), bounds)
+
+    def test_changes_at_selected_session_index_clear_password(self):
+        self.load(self.greeter)
+        session = self.item('session')
+        self.key(Qt.Key.Key_A)
+        self.root.renameFirstSession()
+        self.assertEqual(session.property('currentText'), 'Replacement session')
+        self.assert_forgotten()
+        self.key(Qt.Key.Key_B)
+        self.root.replaceSessionFile()
+        self.assert_forgotten()
+        self.key(Qt.Key.Key_C)
+        self.mouse('session')
+        self.root.removeFirstSession()
+        QTest.qWait(30)
+        self.assert_forgotten()
+        self.assertEqual(session.property('currentIndex'), 0)
+        self.assertEqual(session.property('currentText'), 'Second session')
+        self.assertFalse(session.isVisible())
+        self.assertEqual(self.focus(), 'password')
+        self.key(Qt.Key.Key_X)
+        self.key(Qt.Key.Key_Return)
+        self.assertEqual(self.item('mockSDDM').property('inputLength'), 1)
+
+    def test_account_changes_never_retarget_credentials(self):
+        self.load(self.greeter)
+        account = self.item('account')
+        self.key(Qt.Key.Key_X)
+        self.root.addFirstUser()
+        self.assertFalse(self.root.property('canLogin'))
+        QTest.qWait(30)
+        self.assertEqual(account.property('currentIndex'), 1)
+        self.assertEqual(account.property('currentText'), 'Alex')
+        self.assertEqual(self.root.property('loginName'), 'fixture')
+        self.root.removeFirstUser()
+        QTest.qWait(30)
+        self.assertEqual(account.property('currentIndex'), 0)
+        self.assertEqual(account.property('currentText'), 'Alex')
+        self.assertEqual(self.root.property('loginName'), 'fixture')
+        self.assertEqual(self.item('password').property('length'), 1)
+        self.root.moveFirstUser()
+        QTest.qWait(30)
+        self.assertEqual(account.property('currentIndex'), 1)
+        self.assertEqual(account.property('currentText'), 'Alex')
+        self.assertEqual(self.root.property('loginName'), 'fixture')
+        self.root.removeSecondUser()
+        QTest.qWait(30)
+        self.assert_forgotten()
+        self.assertTrue(self.root.property('manual'))
+        self.assertFalse(self.root.property('canLogin'))
+        self.assertEqual(self.focus(), 'username')
+        self.key(Qt.Key.Key_Return)
+        self.assertEqual(self.item('mockSDDM').property('submissions'), 0)
+        self.mouse('userBack')
+        self.assertEqual(account.property('currentText'), 'guest')
+        self.assertEqual(self.root.property('loginName'), 'guest')
+        self.assertEqual(self.focus(), 'submit')
+
+    def test_replacing_account_or_login_policy_requires_a_fresh_selection(self):
+        self.load(self.greeter)
+        for change in (self.root.renameFirstUser, self.root.changeLoginPolicy):
+            self.key(Qt.Key.Key_X)
+            change()
+            self.key(Qt.Key.Key_Return)
+            self.assertEqual(self.item('mockSDDM').property('submissions'), 0)
+            self.assert_forgotten()
+            self.assertEqual(self.focus(), 'username')
+            self.mouse('userBack')
+            self.assertEqual(self.root.property('loginName'), 'renamed')
+        self.assertFalse(self.root.property('needsPassword'))
+        self.assertEqual(self.focus(), 'submit')
+
+    def test_manual_entry_survives_unrelated_user_change(self):
+        self.load(self.greeter)
+        self.next_option('account')
+        self.next_option('account')
+        self.key(Qt.Key.Key_T)
+        self.key(Qt.Key.Key_Return)
+        self.key(Qt.Key.Key_X)
+        self.root.addFirstUser()
+        QTest.qWait(30)
+        self.assertTrue(self.root.property('manual'))
+        self.assertEqual(self.root.property('loginName'), 't')
+        self.assertEqual(self.focus(), 'password')
+        self.key(Qt.Key.Key_Return)
+        self.assertEqual(self.item('mockSDDM').property('accountName'), 't')
+        self.assertEqual(self.item('mockSDDM').property('inputLength'), 1)
+
+    def test_drag_off_reveal_resumes_typing(self):
+        self.load(self.greeter)
+        self.key(Qt.Key.Key_X)
+        self.mouse('reveal', QTest.mousePress)
+        self.assertTrue(self.item('reveal').property('showing'))
+        outside = self.item('password').mapToScene(QPointF(100, 26)).toPoint()
+        QTest.mouseMove(self.view, outside)
+        QTest.mouseRelease(self.view, Qt.MouseButton.LeftButton, pos=outside)
+        self.assertFalse(self.item('reveal').property('showing'))
+        self.assertEqual(self.focus(), 'password')
+        self.key(Qt.Key.Key_A)
+        self.key(Qt.Key.Key_Return)
+        self.assertEqual(self.item('mockSDDM').property('inputLength'), 2)
 
     def test_late_failure_restores_form(self):
         self.load(self.greeter)

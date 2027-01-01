@@ -12,6 +12,7 @@ Rectangle {
 
     property bool busy: false
     property bool accepted: false
+    property bool initialized: false
     readonly property bool locked: busy || accepted
     property string errorMessage: ""
     property int submittedDots: 0
@@ -19,11 +20,14 @@ Rectangle {
     property real elapsed: 0
     property real departure: 0
     readonly property string typeface: "IBM Plex Sans"
-    readonly property bool manual: account.currentIndex < 0 || account.currentIndex >= accounts.count - 1
-    readonly property bool needsPassword: manual || accounts.get(account.currentIndex).requiresPassword
+    property var accounts: []
+    property bool updatingAccounts: false
+    readonly property var selectedUser: accounts[account.currentIndex]
+    readonly property bool manual: !selectedUser?.login
+    readonly property bool needsPassword: manual || selectedUser.requiresPassword
     readonly property bool sessionAvailable: session.currentIndex >= 0 && session.currentIndex < session.count
-    readonly property string loginName: manual ? username.text.trim() : accounts.get(account.currentIndex).login
-    readonly property bool canLogin: !locked && sessionAvailable && loginName.length > 0
+    readonly property string loginName: manual ? username.text.trim() : selectedUser.login
+    readonly property bool canLogin: !locked && !updatingAccounts && sessionAvailable && loginName.length > 0
 
     function initialIndex(model) {
         return model.count === 0 ? -1 : (model.lastIndex >= 0 && model.lastIndex < model.count ? model.lastIndex : 0)
@@ -49,6 +53,36 @@ Rectangle {
         errorMessage = ""
         account.currentIndex = index
         Qt.callLater(focusEntry)
+    }
+
+    function queueAccounts() {
+        if (!initialized || updatingAccounts) return
+        // Ignore submissions while the model and its delegates are settling.
+        updatingAccounts = true
+        Qt.callLater(refreshAccounts)
+    }
+
+    function refreshAccounts() {
+        const prior = selectedUser
+        const resumeEntry = password.activeFocus || account.activeFocus || account.popup.visible
+        if (account.popup.visible) account.popup.close()
+        const rows = []
+        for (let i = 0; i < users.count; ++i) {
+            const user = users.objectAt(i)
+            rows.push({login: user.login, label: user.label, requiresPassword: user.requiresPassword})
+        }
+        rows.push({login: "", label: qsTr("Other user…"), requiresPassword: true})
+        // Follow the account through row changes. If it disappeared or its
+        // authentication changed, never transfer its password to a replacement.
+        const selected = manual ? rows.length - 1
+            : rows.findIndex(u => u.login === prior.login && u.requiresPassword === prior.requiresPassword)
+        accounts = rows
+        if (selected < 0) changeAccount(rows.length - 1)
+        else {
+            account.currentIndex = selected
+            if (resumeEntry) Qt.callLater(focusEntry)
+        }
+        updatingAccounts = false
     }
 
     function signIn() {
@@ -88,6 +122,15 @@ Rectangle {
         }
     }
 
+    Connections {
+        target: sessionModel
+        // Two session files can share the same display name and index.
+        function onDataChanged() { session.resetForChange() }
+        function onRowsMoved() { session.resetForChange() }
+        function onModelReset() { session.resetForChange() }
+        function onLayoutChanged() { session.resetForChange() }
+    }
+
     // Another display can take focus without hiding this window.
     Window.onActiveChanged: {
         if (!root.Window.active && password && reveal) root.resetPassword()
@@ -101,27 +144,29 @@ Rectangle {
     Timer { interval: 1000; repeat: true; running: !root.accepted; onTriggered: root.now = new Date() }
 
     // The extra row supports hidden accounts and machines with no enumerated users.
-    ListModel {
-        id: accounts
-        ListElement { login: ""; label: qsTr("Other user…"); requiresPassword: true }
-    }
     Instantiator {
+        id: users
         model: userModel
         delegate: QtObject {
+            readonly property int row: index
             readonly property string login: model.name
             readonly property string label: model.realName || model.name
             readonly property bool requiresPassword: model.needsPassword !== false
+            onRowChanged: root.queueAccounts()
+            onLoginChanged: root.queueAccounts()
+            onLabelChanged: root.queueAccounts()
+            onRequiresPasswordChanged: root.queueAccounts()
         }
-        onObjectAdded: (index, user) => accounts.insert(index, {
-            login: user.login, label: user.label, requiresPassword: user.requiresPassword
-        })
-        onObjectRemoved: (index, user) => accounts.remove(index)
+        onObjectAdded: root.queueAccounts()
+        onObjectRemoved: root.queueAccounts()
     }
     Component.onCompleted: {
+        refreshAccounts()
         session.currentIndex = initialIndex(sessionModel)
         account.currentIndex = userModel.count === 0 || (!userModel.containsAllUsers && userModel.lastIndex < 0)
-                ? accounts.count - 1 : initialIndex(userModel)
+                ? accounts.length - 1 : initialIndex(userModel)
         if (manual) username.text = userModel.lastUser || ""
+        initialized = true
         Qt.callLater(focusEntry)
     }
 
@@ -354,7 +399,7 @@ Rectangle {
                 width: Math.max(175, Math.min(550, accountMetrics.advanceWidth + 67))
                 TextMetrics { id: accountMetrics; text: account.currentText; font: account.font }
                 opacity: form.intro
-                model: accounts
+                model: root.accounts
                 textRole: "label"
                 visible: !root.manual
                 onActivated: index => root.changeAccount(index)
@@ -387,7 +432,7 @@ Rectangle {
                 objectName: "userBack"
                 x: 938; y: 699
                 text: qsTr("Back to accounts")
-                visible: root.manual && accounts.count > 1
+                visible: root.manual && root.accounts.length > 1
                 opacity: form.intro
                 contentItem: Label { text: "×"; font.pixelSize: 32 }
                 onClicked: root.changeAccount(root.initialIndex(userModel))
@@ -494,7 +539,10 @@ Rectangle {
                     readonly property bool showing: held && pressed && root.Window.active && !root.locked
                     onPressed: { password.deselect(); held = true }
                     onReleased: { held = false; root.focusEntry() }
-                    onCanceled: held = false
+                    onCanceled: {
+                        held = false
+                        if (root.Window.active) root.focusEntry()
+                    }
                 }
                 Action {
                     id: submit
@@ -610,10 +658,19 @@ Rectangle {
                 model: sessionModel
                 visible: count > 1
                 textRole: "name"
+                function resetForChange() {
+                    if (!root.initialized) return
+                    root.resetPassword()
+                    if (activeFocus || popup.visible) {
+                        popup.close()
+                        Qt.callLater(root.focusEntry)
+                    }
+                }
                 onCountChanged: {
-                    // The selector disappears with just one session left.
+                    // Removing a session can change the destination without
+                    // changing the index, and hide the selector entirely.
+                    resetForChange()
                     if (currentIndex >= 0 && currentIndex < count) return
-                    if (currentIndex >= 0 && password && reveal) root.resetPassword()
                     currentIndex = count > 0 ? 0 : -1
                 }
                 onActivated: { root.resetPassword(); root.focusEntry() }
